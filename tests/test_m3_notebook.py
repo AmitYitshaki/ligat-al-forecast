@@ -1,6 +1,9 @@
+import json
+from pathlib import Path
+
 import numpy as np
 
-from ligat.viz.m3_notebook import _heatmaps, four_cells
+from ligat.viz.m3_notebook import _heatmaps, dixon_coles_example, four_cells
 
 
 def test_four_cells_show_dixon_coles_multipliers() -> None:
@@ -23,3 +26,29 @@ def test_actual_score_marker_keeps_home_on_vertical_axis() -> None:
     for marker in (fig.data[1], fig.data[3]):
         assert list(marker.x) == ["1"]
         assert list(marker.y) == ["2"]
+
+
+def test_score_notebook_and_its_module_contain_no_direction_marks() -> None:
+    marks = (chr(0x200E), chr(0x200F))
+    notebook = Path("notebooks/explore/06_scores.ipynb")
+    content = json.dumps(json.loads(notebook.read_text(encoding="utf-8")), ensure_ascii=False)
+    module = Path("ligat/viz/m3_notebook.py").read_text(encoding="utf-8")
+    assert all(mark not in content and mark not in module for mark in marks)
+    figure_json = _heatmaps([("תוצאה 1:0", np.full((6, 6), 1 / 36))]).to_json()
+    rendered = json.dumps(json.loads(figure_json), ensure_ascii=False)
+    assert all(mark not in rendered for mark in marks)
+
+
+def test_chapter_three_keeps_tex_commands_and_score_cells() -> None:
+    notebook = json.loads(Path("notebooks/explore/06_scores.ipynb").read_text(encoding="utf-8"))
+    source = "".join(next(cell["source"] for cell in notebook["cells"] if cell["id"] == "model"))
+    assert r"\rho=-0.06" in source
+    assert r"\tau_{00}" in source
+    assert not any(chr(code) in source for code in (8, 12, 13))
+    example = dixon_coles_example().set_index("score")
+    assert [example.at[score, "C2"].split()[-1] for score in ("0:0", "1:1", "1:0", "0:1")] == [
+        "×1.1056",
+        "×1.0600",
+        "×0.9340",
+        "×0.9040",
+    ]

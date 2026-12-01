@@ -7,6 +7,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
 import plotly.graph_objects as go  # type: ignore[import-untyped]
+import plotly.io as pio  # type: ignore[import-untyped]
 from plotly.subplots import make_subplots  # type: ignore[import-untyped]
 from threadpoolctl import threadpool_limits  # type: ignore[import-untyped]
 
@@ -21,11 +22,20 @@ from ligat.models.m3_scores import (
     score_matrices,
     tail_outcome_fractions,
 )
-from ligat.viz.presentation import display_table, rtl_figure
+from ligat.viz.presentation import display_table
+from ligat.viz.presentation import rtl_figure as project_rtl
 
 BLUE = "#2563eb"
 GREEN = "#059669"
 LABELS = {"uniform": "⅓", "elo": "Elo E0050", "b0": "B0"}
+_DIRECTION_MARKS = dict.fromkeys(map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e"))
+
+
+def rtl_figure(figure: Any) -> Any:
+    """Apply the project style and use Plotly layout for direction."""
+    styled = project_rtl(figure)
+    payload = json.dumps(json.loads(styled.to_json()), ensure_ascii=False)
+    return pio.from_json(payload.translate(_DIRECTION_MARKS))
 
 
 def table(frame: pd.DataFrame, labels: dict[str, str]) -> str:
@@ -117,26 +127,77 @@ def sensitivity(bundle: dict[str, Any]) -> pd.DataFrame:
     return (paired.mean() / standard_error).rename_axis("scenario").reset_index()
 
 
+def dixon_coles_example() -> pd.DataFrame:
+    """Compare independent Poisson to the fixed illustrative rho of -0.06."""
+    rows = four_cells(
+        {
+            "records": {
+                "f5/C0": [{"coefficients": []}],
+                "f5/C2": [{"coefficients": [-0.06]}],
+            }
+        }
+    ).set_index("shape")
+    return rows.T.rename_axis("score").reset_index()
+
+
 def candidates(bundle: dict[str, Any]) -> pd.DataFrame:
-    """Include both reporting periods in one table row per lambda/correction pair."""
+    """Read each signed candidate's primary-window scores as separate numeric columns."""
     scope = bundle["scope"]
     dev = scope.loc[scope.scope.eq("13–25") & scope.pair.str.contains("/")].copy()
-    recent = scope.loc[scope.scope.eq("21–25")].set_index("pair")
     base = dev.set_index("pair").exact_log_loss
     screen = bundle["decision"]["by_metric"]["exact_log_loss"]["screening"]
     dev["delta"] = [
         base.at[p.split("/")[0] + "/C0"] - s
         for p, s in zip(dev.pair, dev.exact_log_loss, strict=True)
     ]
-    dev["rule8"] = [screen.get(p, {}).get("rule8", "קו בסיס") for p in dev.pair]
     dev["gate"] = [screen.get(p, {}).get("passes_rps_gate", True) for p in dev.pair]
-    columns = list(dev.select_dtypes(include="floating").columns)
-    columns.remove("delta")
-    for key in columns:
-        dev[key] = [
-            f"{a:.6f} / {recent.at[p, key]:.6f}" for p, a in zip(dev.pair, dev[key], strict=True)
+    return dev[
+        [
+            "pair",
+            "exact_log_loss",
+            "hda_log_loss",
+            "hda_rps",
+            "goal_difference_rps",
+            "energy",
+            "exact_brier",
+            "delta",
+            "gate",
         ]
-    return dev.drop(columns=["scope", "games"])
+    ]
+
+
+def rule8_table(bundle: dict[str, Any]) -> pd.DataFrame:
+    """Show paired evidence from all 13 folds and the last five for each F5 correction."""
+    rows = []
+    for field, title in (("exact_log_loss", "מדויק"), ("hda_log_loss", "בית/תיקו/חוץ")):
+        screen = bundle["decision"]["by_metric"][field]["screening"]
+        for pair, result in screen.items():
+            if pair.startswith("f5/"):
+                entry = result["entry"]
+                rows.append(
+                    {
+                        "shape": pair.split("/")[1],
+                        "metric": title,
+                        "improvement": entry["mean_improvement"],
+                        "se": entry["se"],
+                        "recent": f"{entry['last5_folds_better']}/5",
+                        "rule8": result["rule8"],
+                        "gate": result["passes_rps_gate"],
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def rho_folds(bundle: dict[str, Any]) -> pd.DataFrame:
+    """Expose exact saved coefficients, with each parameter in its own column."""
+    records = bundle["records"]
+    return pd.DataFrame(
+        [
+            (c2["season_id"], c2["coefficients"][0], *c4["coefficients"])
+            for c2, c4 in zip(records["f5/C2"], records["f5/C4"], strict=True)
+        ],
+        columns=["season", "rho_c2", "rho0", "rho1", "rho2"],
+    )
 
 
 def candidate_chart(bundle: dict[str, Any]) -> Any:
