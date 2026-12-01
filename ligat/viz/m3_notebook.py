@@ -171,6 +171,17 @@ def rule8_table(bundle: dict[str, Any]) -> pd.DataFrame:
     rows = []
     for field, title in (("exact_log_loss", "מדויק"), ("hda_log_loss", "בית/תיקו/חוץ")):
         screen = bundle["decision"]["by_metric"][field]["screening"]
+        rows.append(
+            {
+                "shape": "C0",
+                "metric": title,
+                "improvement": 0.0,
+                "se": 0.0,
+                "recent": "0/5",
+                "rule8": "קו בסיס",
+                "gate": True,
+            }
+        )
         for pair, result in screen.items():
             if pair.startswith("f5/"):
                 entry = result["entry"]
