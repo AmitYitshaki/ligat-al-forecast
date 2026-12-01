@@ -41,7 +41,11 @@ def test_score_notebook_and_its_module_contain_no_direction_marks() -> None:
 
 def test_chapter_three_keeps_tex_commands_and_score_cells() -> None:
     notebook = json.loads(Path("notebooks/explore/06_scores.ipynb").read_text(encoding="utf-8"))
-    source = "".join(next(cell["source"] for cell in notebook["cells"] if cell["id"] == "model"))
+    source = next(
+        source
+        for cell in notebook["cells"]
+        if (source := "".join(cell["source"])).startswith("## 3 ·")
+    )
     assert r"\rho=-0.06" in source
     assert r"\tau_{00}" in source
     assert not any(chr(code) in source for code in (8, 12, 13))
