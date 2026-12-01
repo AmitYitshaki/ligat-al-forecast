@@ -149,6 +149,35 @@ def final_summary(
         )
     ranking["nll"] = ranking.nll.map("{:.4f}".format)
     ranking["elo"] = ranking.elo.map("{:.1f}%".format)
+    ranked = ranking.set_index("model")
+    handoff = pd.DataFrame(
+        [
+            {
+                "model": label,
+                "role": role,
+                "nll": ranked.at[review.LABELS[key], "nll"],
+                "elo": "100%" if key == "R1" else ranked.at[review.LABELS[key], "elo"],
+                "reason": reason,
+            }
+            for key, label, role, reason in (
+                ("F5", "F5", "M2 שנבחר", "הוביל ב-NLL בעונות העמוקות המשותפות."),
+                (
+                    "glm",
+                    "GLM בבסיס",
+                    "מועמד",
+                    "המודל הטוב השונה ביותר מ-F5 (מתאם λ 0.954), ופשוט להסבר.",
+                ),
+                (
+                    "maher",
+                    "Maher",
+                    "מועמד",
+                    "שונה מכולם (מתאם λ 0.89), Dixon-Coles הקלאסי; ρ שלו נבדק במחברת 06. "
+                    "חלש מ-F5 ב-0.008 NLL.",
+                ),
+                ("R1", "R1", "קו בסיס", "בית ו-Elo משמשים להשוואה. 100% מעצם ההגדרה."),
+            )
+        ]
+    )
     return (
         opening(b["report"], heading="10 — סיכום שנקרא לבד", chapter7=chapter7)
         + review.paragraph(
@@ -157,6 +186,21 @@ def final_summary(
         )
         + review.render(
             ranking, dict(model="אפשרות שנבדקה", nll="NLL", elo="אחוז מתרומת Elo", seasons="עונות")
+        )
+        + '<div dir="rtl"><h3 id="m3-handoff">מה עובר ל-M3</h3></div>'
+        + review.render(
+            handoff,
+            dict(
+                model="מודל",
+                role="התפקיד",
+                nll="NLL בקיפולים העמוקים המשותפים (עונות 13–25)",
+                elo="אחוז מתרומת Elo",
+                reason="למה עובר",
+            ),
+        )
+        + review.paragraph(
+            "אחוז מתרומת Elo = (NLL של R0 − NLL של המודל) / (NLL של R0 − NLL של R1) × 100. "
+            "0% = יודע רק מי בבית (R0), 100% = בית + Elo (R1). מעל 100% = מוסיף מעבר ל-Elo."
         )
         + review.paragraph(
             "פ-15 וכללים 4, 6 ו-10 נסגרו בה-ש31, ה-ש32 וה-ש34. "

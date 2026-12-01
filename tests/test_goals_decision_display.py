@@ -1,6 +1,7 @@
 """Dated decisions are a presentation overlay, never edits to signed evidence."""
 
 import copy
+import re
 
 import numpy as np
 import pytest
@@ -56,3 +57,26 @@ def test_selected_win_rate_plot_reads_f5_and_summary_uses_common_deep(evidence):
     np.testing.assert_array_equal(np.asarray(figure.data[0].y), expected)
     summary = decision.final_summary(evidence)
     assert "1.4020" in summary and "107.7%" in summary and "ה-ש34" in summary
+
+
+@pytest.mark.real_data
+def test_m3_handoff_matches_signed_common_deep_values(evidence):
+    summary = decision.final_summary(evidence)
+    _, _, handoff = summary.partition('id="m3-handoff"')
+    table, _, after_table = handoff.partition("</table>")
+    rows = [
+        re.findall(r"<bdi[^>]*>(.*?)</bdi>", row)
+        for row in re.findall(r"<tr>(.*?)</tr>", table)
+        if "<td>" in row
+    ]
+    assert "עונות 13–25" in table
+    assert [row[:4] for row in rows] == [
+        ["F5", "M2 שנבחר", "1.4020", "105.4%"],
+        ["GLM בבסיס", "מועמד", "1.4024", "104.3%"],
+        ["Maher", "מועמד", "1.4100", "87.4%"],
+        ["R1", "קו בסיס", "1.4044", "100%"],
+    ]
+    assert "מתאם λ 0.954" in rows[1][4]
+    assert "מתאם λ 0.89" in rows[2][4] and "0.008 NLL" in rows[2][4]
+    assert "100% מעצם ההגדרה" in rows[3][4]
+    assert "אחוז מתרומת Elo = (NLL של R0 − NLL של המודל)" in after_table
