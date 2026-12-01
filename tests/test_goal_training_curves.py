@@ -2,6 +2,7 @@
 
 import builtins
 import json
+import os
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -112,8 +113,23 @@ def test_four_native_fits_open_no_files_and_publish_one_journal_each(
         ("maher", MaherGoalConfig(1), MAHER_COLUMNS),
     ]
 
-    def forbidden(*a, **k):
-        pytest.fail("A native fit opened a file")
+    protected_roots = (Path(__file__).resolve().parents[1], tmp_path.resolve())
+
+    def guard_open(original):
+        def open_file(file, mode="r", *args, **kwargs):
+            if any(flag in mode for flag in "wax+"):
+                pytest.fail(f"A native fit opened a file for writing: {file!s}")
+            if not isinstance(file, int):
+                path = Path(os.fsdecode(file)).resolve()
+                if any(path.is_relative_to(root) for root in protected_roots):
+                    pytest.fail(f"A native fit opened a repository or test file: {file!s}")
+            return original(file, mode, *args, **kwargs)
+
+        return open_file
+
+    # Native libraries can inspect system metadata, such as /proc/self/maps.
+    guarded_builtin_open = guard_open(builtins.open)
+    guarded_path_open = guard_open(Path.open)
 
     fitted = []
     for cls in (XGBGoalModel, CatBoostGoalModel, GLMGoalModel, MaherGoalModel):
@@ -121,8 +137,8 @@ def test_four_native_fits_open_no_files_and_publish_one_journal_each(
 
         def guarded(self, *args, _original=original, **kwargs):
             with monkeypatch.context() as patch:
-                patch.setattr(builtins, "open", forbidden)
-                patch.setattr(Path, "open", forbidden)
+                patch.setattr(builtins, "open", guarded_builtin_open)
+                patch.setattr(Path, "open", guarded_path_open)
                 result = _original(self, *args, **kwargs)
             fitted.append(type(self).__name__)
             return result

@@ -231,6 +231,8 @@ def test_posthoc_rendered_tables_and_prose_use_readable_names(evidence):
 @pytest.mark.real_data
 def test_executed_notebook_contains_no_numpy_float_representation():
     book = json.loads(Path("notebooks/explore/05_goals.ipynb").read_bytes())
+    if not any(cell.get("outputs") for cell in book["cells"]):
+        pytest.skip("Notebook has no outputs; nbstripout removes them from the Git version")
     visible = []
     for cell in book["cells"]:
         for output in cell.get("outputs", []):
