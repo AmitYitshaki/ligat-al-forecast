@@ -2,8 +2,10 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd  # type: ignore[import-untyped]
+import pytest
 
-from ligat.viz.m3_notebook import _heatmaps, dixon_coles_example, four_cells
+from ligat.viz.m3_notebook import _heatmaps, dixon_coles_example, four_cells, likelihood_profile
 
 
 def test_four_cells_show_dixon_coles_multipliers() -> None:
@@ -56,3 +58,34 @@ def test_chapter_three_keeps_tex_commands_and_score_cells() -> None:
         "×0.9340",
         "×0.9040",
     ]
+
+
+def test_score_notebook_has_a_separate_data_chapter() -> None:
+    content = json.loads(Path("notebooks/explore/06_scores.ipynb").read_text(encoding="utf-8"))
+    sections = [
+        "".join(cell["source"]) for cell in content["cells"] if cell["cell_type"] == "markdown"
+    ]
+    assert sum(section.startswith("## 1א · הדאטה") for section in sections) == 1
+
+
+def test_c2_profile_excludes_validation_and_checks_saved_rho() -> None:
+    games = pd.DataFrame(
+        dict(
+            season_id=[11, 12, 13],
+            lambda_home=[1.0] * 3,
+            lambda_away=[1.0] * 3,
+            late=[False] * 3,
+            home_goals=[0, 0, 3],
+            away_goals=[0, 0, 2],
+        )
+    )
+    fold = dict(season_id=13, training_games=2, half_life=None, coefficients=[-0.15])
+    bundle = {"models": {"f5": games}, "records": {"f5/C2": [fold]}}
+    profile, fig = likelihood_profile(bundle)
+    assert profile.at[0, "rho_grid"] == pytest.approx(-0.15)
+    assert profile.at[0, "gain"] == pytest.approx(np.log(1.15))
+    assert (fig.data[0].x[0], fig.data[0].x[-1]) == (-0.15, 0.05)
+    assert sum(size > 0 for size in fig.data[0].marker.size) == 1
+    fold["coefficients"] = [-0.14]
+    with pytest.raises(ValueError, match="C2 profile differs"):
+        likelihood_profile(bundle)

@@ -13,8 +13,9 @@ from threadpoolctl import threadpool_limits  # type: ignore[import-untyped]
 
 from ligat.evaluate.goals_lambda_bundle import _signed
 from ligat.evaluate.m3_a2 import EXP, PAIRS, V2, replay, verified
-from ligat.evaluate.m3_experiment import GRID_COLUMNS, PROBABILITIES, load_inputs
+from ligat.evaluate.m3_experiment import GOALS, GRID_COLUMNS, PROBABILITIES, load_inputs
 from ligat.evaluate.m3_metrics import exact_scores, hda_scores
+from ligat.evaluate.metrics import EPS
 from ligat.evaluate.selection import paired_statistics, rule8
 from ligat.models.m3_scores import (
     Candidate,
@@ -75,6 +76,115 @@ def load() -> dict[str, Any]:
         scope=pd.read_csv(EXP / "scope_metrics.csv"),
         folds=pd.read_csv(EXP / "fold_metrics.csv"),
     )
+
+
+def fold_data(bundle: dict[str, Any]) -> pd.DataFrame:
+    games = bundle["models"]["f5"]
+    scored = games.loc[games.season_id.ge(13)]
+    return (
+        scored.assign(goals=scored.home_goals + scored.away_goals, draw=scored.outcome.eq(1))
+        .groupby("season_id")
+        .agg(games=("goals", "size"), goals_per_game=("goals", "mean"), draw_rate=("draw", "mean"))
+        .reset_index()
+    )
+
+
+def likelihood_profile(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any]:
+    """Scan the original C2 objective on F5's training rows without refitting or writing."""
+    games = bundle["models"]["f5"]
+    rho_grid = np.arange(-150, 51, dtype=float) / 1000
+    zero_index = int(np.searchsorted(rho_grid, 0))
+    fig = go.Figure()
+    rows = []
+    for fold in bundle["records"]["f5/C2"]:
+        season = fold["season_id"]
+        train = games.loc[games.season_id.lt(season)]
+        if (
+            set(train.season_id) != set(range(11, season))
+            or len(train) != fold["training_games"]
+            or fold["half_life"] is not None
+        ):
+            raise ValueError(f"C2 profile training scope differs for season {season}")
+        home, away = train.lambda_home.to_numpy(float), train.lambda_away.to_numpy(float)
+        late = train.late.to_numpy(bool)
+        actual_home, actual_away = np.minimum(train[GOALS].to_numpy(np.int64), 5).T
+        positions = np.arange(len(train))
+        losses = []
+        for rho in rho_grid:
+            matrix, _ = score_matrices(home, away, late, ScoreFit("C2", (float(rho),)))
+            observed = matrix[positions, actual_home, actual_away]
+            losses.append(float(-np.log(np.maximum(observed, EPS)).mean()))
+        best = int(np.argmin(losses))
+        rho, saved = float(rho_grid[best]), float(fold["coefficients"][0])
+        if abs(rho - saved) > 0.002:
+            raise ValueError(f"C2 profile differs for season {season}: grid {rho}, saved {saved}")
+        gain = losses[zero_index] - losses[best]
+        rows.append(dict(season=season, rho_grid=rho, rho_saved=saved, gain=gain))
+        fig.add_scatter(
+            name=str(season),
+            x=rho_grid.tolist(),
+            y=losses,
+            mode="lines+markers",
+            marker={"size": [7 if i == best else 0 for i in range(len(losses))]},
+        )
+    fig.add_vline(x=0, line_dash="dot")
+    fig.update_layout(
+        title="פרופיל ההפסד של Dixon–Coles על האימון בכל קיפול",
+        xaxis_title="ρ",
+        yaxis_title="log loss מדויק",
+    )
+    return pd.DataFrame(rows), rtl_figure(fig)
+
+
+def score_summary(bundle: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    scope = bundle["scope"]
+    scores = scope.loc[scope.scope.eq("13–25") & scope.pair.str.contains("/")].copy()
+    view = scores.assign(pair=scores.pair.map(pair_label))
+    ranked = view.sort_values("exact_log_loss")
+    sources = ranked.loc[ranked.pair.str.endswith("/C0"), ["pair", "exact_log_loss"]]
+    shapes = ranked.loc[ranked.pair.str.startswith("F5/"), ["pair", "exact_log_loss"]]
+    return sources, shapes, view[["pair", "predicted_draw", "observed_draw"]]
+
+
+def heldout_reference() -> dict[str, float]:
+    """Read the same game-paired comparison as the test notebook."""
+    from ligat.evaluate.test_runs import OUTPUT
+    from ligat.viz.test_snapshot import ELO, paired_losses
+
+    verified(OUTPUT / "manifest.json")
+    predictions = pd.read_parquet(OUTPUT / "predictions.parquet")
+    if set(predictions.season_id) != {26, 27}:
+        raise ValueError("Unexpected held-out season")
+    scores = paired_losses(predictions).set_index("model")
+    row = scores.loc["T15 F5/C4"]
+    return {
+        "games": int(row.games),
+        "f5": float(row.log_loss),
+        "elo": float(scores.at[ELO, "log_loss"]),
+        "gain": float(row.improvement),
+        "se": float(row.se),
+    }
+
+
+def example_scores(bundle: dict[str, Any], game: int, home: int, away: int) -> pd.DataFrame:
+    rows = []
+    for pair in PAIRS:
+        facts = bundle["models"][pair.split("/")[0]].loc[game]
+        grid = bundle["grids"][pair].loc[game]
+        cells = grid[GRID_COLUMNS].to_numpy(float).reshape(6, 6)
+        mode_h, mode_a = np.unravel_index(cells.argmax(), cells.shape)
+        labels = ("0", "1", "2", "3", "4", "5+")
+        rows.append(
+            dict(
+                pair=pair_label(pair),
+                home=facts.lambda_home,
+                away=facts.lambda_away,
+                **grid[PROBABILITIES].to_dict(),
+                p_actual=cells[min(home, 5), min(away, 5)],
+                mode=f"{labels[mode_h]}:{labels[mode_a]}",
+            )
+        )
+    return pd.DataFrame(rows)
 
 
 def four_cells(bundle: dict[str, Any]) -> pd.DataFrame:
