@@ -276,23 +276,29 @@ def heldout_lambda_matches(bundle: dict[str, Any]) -> dict[str, pd.DataFrame]:
     }
 
 
-def lambda_path_summary(models: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
-    """Use balanced fifths of the signed home-minus-away rate for each model."""
+def lambda_path_summary(models: Mapping[str, pd.DataFrame], *, groups: int = 5) -> pd.DataFrame:
+    """Use balanced groups of the signed home-minus-away rate for each model."""
+    if groups < 2:
+        raise ValueError("Lambda paths require at least two groups")
     parts = []
     columns = ["lambda_home", "lambda_away", "home_goals", "away_goals"]
     for model, data in models.items():
-        if len(data) < 5 or not data.index.is_unique or not np.isfinite(data[columns]).all().all():
+        if (
+            len(data) < 2 * groups
+            or not data.index.is_unique
+            or not np.isfinite(data[columns]).all().all()
+        ):
             raise ValueError(f"Cannot group incomplete game pairs for {model}")
         ordered = data.sort_index().assign(gap=data.lambda_home - data.lambda_away)
         ordered = ordered.sort_values("gap", kind="stable")
-        for fifth, indexes in enumerate(np.array_split(np.arange(len(ordered)), 5), 1):
+        for group, indexes in enumerate(np.array_split(np.arange(len(ordered)), groups), 1):
             rows = ordered.iloc[indexes]
             means = rows[columns].mean()
             errors = rows[["home_goals", "away_goals"]].sem()
             parts.append(
                 dict(
                     model=model,
-                    group=fifth,
+                    group=group,
                     games=len(rows),
                     **means.to_dict(),
                     se_home=errors.home_goals,

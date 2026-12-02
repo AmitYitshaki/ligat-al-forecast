@@ -72,3 +72,18 @@ def test_lambda_paths_keep_equal_groups_and_error_crosses() -> None:
     assert len(paths.data) == 2
     assert tuple(scatter.layout.xaxis.range) == tuple(paths.layout.yaxis.range)
     assert paths.data[1].error_x.array is not None and paths.data[1].error_y.array is not None
+
+
+def test_lambda_paths_support_ten_groups_without_dropping_a_match() -> None:
+    frame = pd.DataFrame(
+        {
+            "lambda_home": np.linspace(0.5, 2.0, 21),
+            "lambda_away": np.ones(21),
+            "home_goals": np.arange(21) % 3,
+            "away_goals": np.arange(21) % 2,
+        }
+    )
+    summary = lambda_path_summary({"F5": frame}, groups=10)
+    assert summary.group.tolist() == list(range(1, 11))
+    assert summary.games.tolist() == [3] + [2] * 9
+    assert summary.games.sum() == 21
