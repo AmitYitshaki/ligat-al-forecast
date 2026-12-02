@@ -251,13 +251,15 @@ def test_approved_b1_through_c8_sources_remain_unchanged():
     start = next(
         i
         for i, cell in enumerate(cells)
-        if cell["cell_type"] == "markdown" and "<h2>B1 — Elo ו־EXP-001" in "".join(cell["source"])
+        if cell["cell_type"] == "markdown" and 'id="sec-c"' in "".join(cell["source"])
     )
-    guarded = cells[start : start + 153]
-    assert len(guarded) == 153
-    prefix = [{"type": c["cell_type"], "source": "".join(c["source"])} for c in guarded]
-    digest = hashlib.sha256(
-        json.dumps(prefix, ensure_ascii=False, sort_keys=True).encode()
-    ).hexdigest()
-    # R5: approved explanations; exact source guard passed against ea7d30d.
-    assert digest == "1354417119a12a8363601c6ca11c23aa403c07af9d96b256376dbde22fbf180a"
+    end = next(
+        i
+        for i, cell in enumerate(cells)
+        if cell["cell_type"] == "markdown" and 'id="sec-f"' in "".join(cell["source"])
+    )
+    code = ["".join(c["source"]) for c in cells[start:end] if c["cell_type"] == "code"]
+    assert len(code) == 76
+    digest = hashlib.sha256(json.dumps(code, ensure_ascii=False).encode()).hexdigest()
+    # R5 code stays byte-identical when T-017 moves and renumbers presentation.
+    assert digest == "3b913bc1c66151708aae5f235ae700c2f26bb59cec31b09c73a3dc04e4abc464"

@@ -35,7 +35,7 @@ def test_inline_prior_expressions_are_isolated_from_hebrew():
     section = next(
         "".join(c["source"])
         for c in book["cells"]
-        if c["cell_type"] == "markdown" and "3.3 — GLM" in "".join(c["source"])
+        if c["cell_type"] == "markdown" and "Σ log α = 0" in "".join(c["source"])
     )
     assert section.count('<bdi dir="ltr"') >= 3
     assert "<bdi" in section.split("Σ log α = 0")[0]
@@ -43,7 +43,11 @@ def test_inline_prior_expressions_are_isolated_from_hebrew():
 
 def test_default_table_has_no_filler_sentence():
     book = json.loads(Path("notebooks/explore/05_goals.ipynb").read_bytes())
-    setup = "".join(book["cells"][2]["source"])
+    setup = next(
+        "".join(c["source"])
+        for c in book["cells"]
+        if c["cell_type"] == "code" and "def _describe_graph" in "".join(c["source"])
+    )
     assert "אלה השדות והשורות המוצגים" not in setup
     assert "if description:" in setup
 

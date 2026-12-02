@@ -17,6 +17,8 @@ def test_notebook_math_is_outside_html_blocks():
     for cell in book["cells"]:
         if cell["cell_type"] == "markdown":
             source = "".join(cell["source"])
+            if source.startswith('<div dir="rtl" class="notebook-rtl"'):
+                source = source.partition("\n\n")[2].removesuffix("\n\n</div>")
             for block in re.findall(r"<div\b[^>]*>.*?</div>", source, flags=re.S):
                 assert "$" not in block, block
             for formula in re.findall(r"\$\$(.*?)\$\$", source, flags=re.S):

@@ -319,10 +319,7 @@ def test_score_notebook_markdown_has_explicit_rtl_wrappers() -> None:
 
 
 def test_metric_chapter_keeps_each_subsection_in_its_own_cell() -> None:
-    headings = [
-        re.findall(r"^### 4\.([1-6]) ", re.sub(r"</?bdi[^>]*>", "", source), re.MULTILINE)
-        for source in _markdown_sources()
-    ]
+    headings = [re.findall(r'id="sec-c-([1-6])"', source) for source in _markdown_sources()]
     assert [matches for matches in headings if matches] == [[str(i)] for i in range(1, 7)]
 
 
@@ -359,7 +356,7 @@ def test_chapter_three_keeps_tex_commands_and_score_cells() -> None:
     source = next(
         source
         for source in _markdown_sources()
-        if re.search(r"^## (?:<bdi dir=\"ltr\">3</bdi>|3) ·", source, re.MULTILINE)
+        if re.search(r"<h3[^>]+>.*ארבעת התאים בדוגמה אחת", source)
     )
     assert r"\rho=-0.06" in source
     assert r"\tau_{00}" in source
@@ -374,7 +371,7 @@ def test_chapter_three_keeps_tex_commands_and_score_cells() -> None:
 
 
 def test_score_notebook_has_a_separate_data_chapter() -> None:
-    assert sum("\n## 1א · הדאטה\n" in section for section in _markdown_sources()) == 1
+    assert sum('id="sec-a-3"' in section for section in _markdown_sources()) == 1
 
 
 def test_c2_profile_excludes_validation_and_checks_saved_rho() -> None:
