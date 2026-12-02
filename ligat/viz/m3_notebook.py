@@ -12,7 +12,7 @@ from plotly.subplots import make_subplots  # type: ignore[import-untyped]
 from threadpoolctl import threadpool_limits  # type: ignore[import-untyped]
 
 from ligat.evaluate.goals_lambda_bundle import _signed
-from ligat.evaluate.m3_a2 import EXP, PAIRS, V2, replay, verified
+from ligat.evaluate.m3_a2 import EXP, PAIRS, V2, check_scores, replay, verified
 from ligat.evaluate.m3_experiment import GOALS, GRID_COLUMNS, PROBABILITIES, load_inputs
 from ligat.evaluate.m3_metrics import exact_scores, hda_scores
 from ligat.evaluate.metrics import EPS
@@ -26,6 +26,7 @@ from ligat.models.m3_scores import (
 )
 from ligat.viz.presentation import display_table
 from ligat.viz.presentation import rtl_figure as project_rtl
+from ligat.viz.seasons import season_label
 
 BLUE = "#2563eb"
 GREEN = "#059669"
@@ -33,6 +34,8 @@ LABELS = {"uniform": "⅓", "elo": "Elo E0050", "b0": "B0"}
 MODEL_LABELS = {"f5": "F5", "glm_base": "GLM", "maher": "Maher", "r1": "R1"}
 BASELINES = ("uniform", "b0", "elo", "r1/C0", "f5/C0", "f5/C4")
 RULE_LABELS = {"passes": "עובר", "fails": "נכשל", "insufficient_evidence": "אין די ראיות"}
+SCORE_MAP_PAIRS = (*PAIRS, "r1/C0")
+METRIC_SUFFIXES = ("_log_loss", "_rps", "_brier")
 _DIRECTION_MARKS = dict.fromkeys(map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e"))
 
 
@@ -65,13 +68,25 @@ def rtl_figure(figure: Any) -> Any:
     return pio.from_json(payload.translate(_DIRECTION_MARKS))
 
 
-def table(frame: pd.DataFrame, labels: dict[str, str]) -> str:
-    """Render a Hebrew table with six decimals for small differences."""
+def table(
+    frame: pd.DataFrame,
+    labels: dict[str, str],
+    *,
+    percent: tuple[str, ...] = (),
+    digits: dict[str, int] | None = None,
+    metric_values: bool = True,
+) -> str:
+    """Format printed values while retaining the original comparison data."""
+    precision = {
+        col: 4 if metric_values and col.endswith(METRIC_SUFFIXES) else 6
+        for col in frame.select_dtypes(include="floating")
+    }
     return display_table(
         frame,
         labels,
+        percent=percent,
         show_index=False,
-        precision={col: 6 for col in frame.select_dtypes(include="floating")},
+        precision=precision | (digits or {}),
     ).content
 
 
@@ -89,7 +104,10 @@ def load() -> dict[str, Any]:
     models, _, _ = load_inputs()
     records = json.loads((EXP / "fold_parameters.json").read_bytes())
     with threadpool_limits(limits=1):
-        grids = {pair: replay(models[pair.split("/")[0]], pair, records[pair]) for pair in PAIRS}
+        grids = {
+            pair: replay(models[pair.split("/")[0]], pair, records[pair])
+            for pair in SCORE_MAP_PAIRS
+        }
     return dict(
         models=models,
         records=records,
@@ -109,6 +127,38 @@ def fold_data(bundle: dict[str, Any]) -> pd.DataFrame:
         .agg(games=("goals", "size"), goals_per_game=("goals", "mean"), draw_rate=("draw", "mean"))
         .reset_index()
     )
+
+
+def season_chart(folds: pd.DataFrame) -> Any:
+    """Render the two observed season rates on separate, aligned scales."""
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True, subplot_titles=("שערים למשחק", "תיקו בפועל")
+    )
+    labels = [season_label(season) for season in folds.season_id]
+    for row, (field, fmt) in enumerate((("goals_per_game", ".2f"), ("draw_rate", ".1%")), 1):
+        fig.add_scatter(
+            x=folds.season_id,
+            y=folds[field],
+            mode="lines+markers",
+            marker_color=BLUE,
+            customdata=labels,
+            hovertemplate=f"%{{customdata}}<br>%{{y:{fmt}}}<extra></extra>",
+            showlegend=False,
+            row=row,
+            col=1,
+        )
+        fig.update_yaxes(tickformat=fmt, row=row, col=1)
+        fig.update_xaxes(tickvals=folds.season_id.tolist(), ticktext=labels, row=row, col=1)
+    fig.update_xaxes(tickangle=-45, row=2, col=1)
+    return rtl_figure(fig.update_layout(height=490, title="שערים ותיקו בפועל לפי עונה"))
+
+
+def poisson_example() -> tuple[Any, Any, Any]:
+    """Use the existing 5+ tail allocation for the fixed chapter-one example."""
+    home, away = np.array([1.6]), np.array([1.1])
+    matrix, _ = score_matrices(home, away, np.array([False]), ScoreFit("C0"))
+    rates = match_probabilities(matrix, tail_outcome_fractions(home, away))[0]
+    return matrix[0], rates, _heatmaps([("Poisson עצמאי", matrix[0])], digits=2)
 
 
 def likelihood_profile(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any]:
@@ -294,6 +344,7 @@ def candidates(bundle: dict[str, Any]) -> pd.DataFrame:
         for p, s in zip(dev.pair, dev.exact_log_loss, strict=True)
     ]
     dev["gate"] = [screen.get(p, {}).get("passes_rps_gate", True) for p in dev.pair]
+    dev["decision"] = [_decision_label(screen.get(p)) for p in dev.pair]
     dev["pair"] = dev.pair.map(pair_label)
     return dev[
         [
@@ -306,8 +357,22 @@ def candidates(bundle: dict[str, Any]) -> pd.DataFrame:
             "exact_brier",
             "delta",
             "gate",
+            "decision",
         ]
     ]
+
+
+def _decision_label(result: dict[str, Any] | None) -> str:
+    if result is None:
+        return "קו בסיס"
+    if not result["passes_rps_gate"]:
+        return "נפסל בשומר הסף"
+    if result["rule8"] == "passes":
+        return "עובר כלל 8"
+    entry = result["entry"]
+    if abs(entry["mean_improvement"]) <= entry["se"]:
+        return "בתוך הרעש"
+    return "לא עבר כלל 8"
 
 
 def rule8_table(bundle: dict[str, Any]) -> pd.DataFrame:
@@ -324,6 +389,7 @@ def rule8_table(bundle: dict[str, Any]) -> pd.DataFrame:
                 "recent": "0/5",
                 "rule8": "קו בסיס",
                 "gate": True,
+                "decision": "קו בסיס",
             }
         )
         for pair, result in screen.items():
@@ -338,6 +404,7 @@ def rule8_table(bundle: dict[str, Any]) -> pd.DataFrame:
                         "recent": f"{entry['last5_folds_better']}/5",
                         "rule8": RULE_LABELS[result["rule8"]],
                         "gate": result["passes_rps_gate"],
+                        "decision": _decision_label(result),
                     }
                 )
     return pd.DataFrame(rows)
@@ -356,20 +423,102 @@ def rho_folds(bundle: dict[str, Any]) -> pd.DataFrame:
 
 
 def candidate_chart(bundle: dict[str, Any]) -> Any:
-    """Visualize paired exact-score improvements and their SE against each C0."""
+    """Plot signed paired improvements in one panel per rate source."""
     screen = bundle["decision"]["by_metric"]["exact_log_loss"]["screening"]
+    sources = ("f5", "glm_base", "maher")
+    fig = make_subplots(
+        rows=1, cols=3, shared_xaxes=True, subplot_titles=[MODEL_LABELS[m] for m in sources]
+    )
+    for column, model in enumerate(sources, 1):
+        rows = [
+            ("C0", 0.0, 0.0, "קו בסיס"),
+            *(
+                (
+                    key.split("/")[1],
+                    s["entry"]["mean_improvement"],
+                    s["entry"]["se"],
+                    _decision_label(s),
+                )
+                for key, s in screen.items()
+                if key.startswith(model + "/")
+            ),
+        ]
+        _forest_points(fig, rows, row=1, col=column)
+    for column in (2, 3):
+        fig.update_xaxes(matches="x", row=1, col=column)
+    return rtl_figure(fig.update_layout(title="שיפור ב-log loss מדויק מול C0 של אותו מקור"))
+
+
+def _forest_points(
+    figure: Any, rows: list[tuple[str, float, float, str]], *, row: int = 1, col: int = 1
+) -> None:
+    labels, values, errors, decisions = zip(*rows, strict=True)
+    failed = [d == "נפסל בשומר הסף" for d in decisions]
+    figure.add_scatter(
+        x=values,
+        y=labels,
+        mode="markers",
+        marker={
+            "color": ["#dc2626" if flag else BLUE for flag in failed],
+            "symbol": ["x" if flag else "circle" for flag in failed],
+            "size": 9,
+        },
+        error_x={"type": "data", "array": errors},
+        customdata=list(zip(errors, decisions, strict=True)),
+        hovertemplate="%{y}<br>%{x:.4f} ± %{customdata[0]:.4f}<br>%{customdata[1]}<extra></extra>",
+        showlegend=False,
+        row=row,
+        col=col,
+    )
+    figure.add_vline(x=0, line_dash="dot", row=row, col=col)
+    figure.update_yaxes(autorange="reversed", row=row, col=col)
+    figure.update_xaxes(tickformat=".4f", row=row, col=col)
+
+
+def rule8_chart(rules: pd.DataFrame) -> Any:
+    titles = ("מדויק", "בית/תיקו/חוץ")
+    fig = make_subplots(rows=1, cols=2, subplot_titles=titles)
+    for column, metric in enumerate(titles, 1):
+        rows = rules.loc[rules.metric.eq(metric), ["shape", "improvement", "se", "decision"]]
+        _forest_points(fig, list(rows.itertuples(index=False, name=None)), col=column)
+    return rtl_figure(fig.update_layout(title="כלל 8 מול Poisson עצמאי על תוחלות F5"))
+
+
+def elo_chart(evidence: pd.DataFrame) -> Any:
+    fig = make_subplots(rows=1, cols=1)
+    rows = evidence[["pair", "improvement", "se", "status"]]
+    _forest_points(fig, list(rows.itertuples(index=False, name=None)))
+    return rtl_figure(fig.update_layout(title="שיפור ב-log loss בית/תיקו/חוץ מול Elo", height=270))
+
+
+def draw_rate_chart(rates: pd.DataFrame) -> Any:
     fig = go.Figure(
-        go.Bar(
-            x=[pair_label(key) for key in screen],
-            y=[s["entry"]["mean_improvement"] for s in screen.values()],
-            error_y={"type": "data", "array": [s["entry"]["se"] for s in screen.values()]},
-            marker_color=[BLUE if s["passes_rps_gate"] else "#dc2626" for s in screen.values()],
+        go.Scatter(
+            x=rates.predicted_draw,
+            y=rates.pair,
+            mode="markers",
+            marker_color=BLUE,
+            hovertemplate="%{y}<br>%{x:.1%}<extra></extra>",
         )
     )
-    fig.add_hline(y=0)
-    return rtl_figure(
-        fig.update_layout(title="שיפור מזווג מול C0 ושגיאת התקן", yaxis_title="שיפור ב-log loss")
-    )
+    fig.add_vline(x=rates.observed_draw.iloc[0], line_dash="dot")
+    fig.update_xaxes(tickformat=".1%")
+    fig.update_yaxes(autorange="reversed")
+    return rtl_figure(fig.update_layout(height=630, title="תיקו חזוי מול השיעור בפועל"))
+
+
+def stage_chart(rates: pd.DataFrame) -> Any:
+    fig = go.Figure()
+    for field, name in (("C0", "C0"), ("C4", "C4"), ("actual", "בפועל")):
+        fig.add_bar(
+            x=rates.late,
+            y=rates[field],
+            name=name,
+            texttemplate="%{y:.1%}",
+            hovertemplate="%{x}<br>%{y:.1%}",
+        )
+    fig.update_yaxes(tickformat=".1%")
+    return rtl_figure(fig.update_layout(barmode="group", title="תיקו לפי חלק העונה"))
 
 
 def draw_panels(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any, Any, Any]:
@@ -424,13 +573,17 @@ def draw_panels(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any, Any, Any]:
     return by_stage, rtl_figure(fig), rtl_figure(balance), rtl_figure(cal)
 
 
-def _heatmaps(items: list[tuple[str, Any]], actual: tuple[int, int] | None = None) -> Any:
+def _heatmaps(
+    items: list[tuple[str, Any]], actual: tuple[int, int] | None = None, *, digits: int = 1
+) -> Any:
     fig = make_subplots(rows=1, cols=len(items), subplot_titles=[name for name, _ in items])
     limit = max(float(np.max(grid)) for _, grid in items)
     ticks = ["0", "1", "2", "3", "4", "5+"]
     for i, (_, grid) in enumerate(items, 1):
         fig.add_trace(
-            go.Heatmap(z=grid, x=ticks, y=ticks, coloraxis="coloraxis", texttemplate="%{z:.1%}"),
+            go.Heatmap(
+                z=grid, x=ticks, y=ticks, coloraxis="coloraxis", texttemplate=f"%{{z:.{digits}%}}"
+            ),
             row=1,
             col=i,
         )
@@ -460,16 +613,79 @@ def _heatmaps(items: list[tuple[str, Any]], actual: tuple[int, int] | None = Non
     )
 
 
-def score_maps(bundle: dict[str, Any]) -> Any:
-    """Compare the predicted average score grid to the observed validation frequencies."""
-    grid = bundle["grids"]["f5/C4"]
-    matches = bundle["models"]["f5"].reindex(grid.index)
+def score_maps(bundle: dict[str, Any]) -> tuple[Any, pd.DataFrame]:
+    """Compare five signed forecasts on identical games with shared color scales."""
+    anchor = bundle["grids"]["f5/C4"]
+    matches = bundle["models"]["f5"].reindex(anchor.index)
     positions = np.minimum(matches[["home_goals", "away_goals"]].to_numpy(int), 5)
     actual = np.bincount(positions[:, 0] * 6 + positions[:, 1], minlength=36).reshape(6, 6) / len(
-        grid
+        anchor
     )
-    return _heatmaps(
-        [("חזוי F5/C4", grid[GRID_COLUMNS].mean().to_numpy().reshape(6, 6)), ("בפועל", actual)]
+    maps = []
+    for pair in SCORE_MAP_PAIRS:
+        grid = bundle["grids"][pair]
+        if not grid.index.equals(anchor.index):
+            raise ValueError(f"Score maps use different games for {pair}")
+        check_scores(grid, matches, pair)
+        predicted = grid[GRID_COLUMNS].mean().to_numpy().reshape(6, 6)
+        maps.append((pair_label(pair), predicted, predicted - actual))
+    limit = max(float(np.max(np.abs(delta))) for _, _, delta in maps)
+    peak = max(float(np.max(m)) for m in [actual, *(p for _, p, _ in maps)])
+    fig = make_subplots(
+        rows=len(maps),
+        cols=3,
+        subplot_titles=[
+            title for label, _, _ in maps for title in (f"חזוי {label}", "בפועל", "חזוי פחות בפועל")
+        ],
+        vertical_spacing=0.05,
+    )
+    ticks = ["0", "1", "2", "3", "4", "5+"]
+    rows = []
+    for row, (label, predicted, delta) in enumerate(maps, 1):
+        for col, values in enumerate((predicted, actual, delta), 1):
+            fig.add_heatmap(
+                z=values,
+                x=ticks,
+                y=ticks,
+                coloraxis="coloraxis2" if col == 3 else "coloraxis",
+                texttemplate="%{z:+.1%}" if col == 3 else "%{z:.1%}",
+                row=row,
+                col=col,
+            )
+            fig.update_yaxes(autorange="reversed", row=row, col=col)
+            if col == 1:
+                fig.update_yaxes(title="שערי בית", row=row, col=col)
+        for i, h in enumerate(ticks):
+            for j, a in enumerate(ticks):
+                rows.append(
+                    (
+                        label,
+                        f"{h}:{a}",
+                        float(predicted[i, j]),
+                        float(actual[i, j]),
+                        float(delta[i, j]),
+                    )
+                )
+    fig.update_xaxes(title="שערי חוץ", row=len(maps))
+    fig.update_layout(
+        height=1550,
+        margin={"r": 100},
+        coloraxis={
+            "colorscale": "Blues",
+            "cmin": 0,
+            "cmax": peak,
+            "colorbar": {"tickformat": ".1%", "title": "שכיחות", "len": 0.42, "y": 0.75},
+        },
+        coloraxis2={
+            "colorscale": "RdBu",
+            "cmin": -limit,
+            "cmax": limit,
+            "cmid": 0,
+            "colorbar": {"tickformat": "+.1%", "title": "הפרש", "len": 0.42, "y": 0.25},
+        },
+    )
+    return rtl_figure(fig), pd.DataFrame(
+        rows, columns=["pair", "score", "predicted", "actual", "difference"]
     )
 
 

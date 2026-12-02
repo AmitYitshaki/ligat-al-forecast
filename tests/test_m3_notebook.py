@@ -1,12 +1,20 @@
 import json
 import re
+from base64 import b64decode
 from pathlib import Path
 
 import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
 import pytest
 
-from ligat.viz.m3_notebook import _heatmaps, dixon_coles_example, four_cells, likelihood_profile
+from ligat.viz.m3_notebook import (
+    _heatmaps,
+    dixon_coles_example,
+    four_cells,
+    likelihood_profile,
+    poisson_example,
+    table,
+)
 
 NOTEBOOK = Path("notebooks/explore/06_scores.ipynb")
 
@@ -56,6 +64,45 @@ def test_score_notebook_markdown_has_explicit_rtl_wrappers() -> None:
     for section in sections:
         assert section.startswith('<div dir="rtl"')
         assert section.endswith("\n\n</div>")
+    assert sum(section.count("<style>") for section in sections) == 1
+    assert all('<bdi dir="ltr">Elo</bdi>' not in section for section in sections)
+
+
+def test_metric_chapter_keeps_each_subsection_in_its_own_cell() -> None:
+    headings = [
+        re.findall(r"^### 4\.([1-6]) ", re.sub(r"</?bdi[^>]*>", "", source), re.MULTILINE)
+        for source in _markdown_sources()
+    ]
+    assert [matches for matches in headings if matches] == [[str(i)] for i in range(1, 7)]
+
+
+def test_poisson_example_keeps_score_and_outcome_probability_scales() -> None:
+    matrix, hda, figure = poisson_example()
+    assert matrix.shape == (6, 6)
+    assert matrix.sum() == pytest.approx(1.0)
+    assert hda.sum() == pytest.approx(1.0)
+    assert [f"{matrix[h, a]:.2%}" for h, a in ((0, 0), (1, 1), (1, 0))] == [
+        "6.72%",
+        "11.83%",
+        "10.75%",
+    ]
+    assert [f"{value:.1%}" for value in hda] == ["49.0%", "24.9%", "26.2%"]
+    values = figure.data[0].z
+    if isinstance(values, dict):
+        values = np.frombuffer(b64decode(values["bdata"]), dtype=values["dtype"]).reshape(6, 6)
+    np.testing.assert_array_equal(values, matrix)
+
+
+def test_comparison_table_formats_values_without_rounding_its_input() -> None:
+    frame = pd.DataFrame({"exact_log_loss": [2.789903], "draw_rate": [0.2375]})
+    before = frame.copy()
+    rendered = table(
+        frame,
+        {"exact_log_loss": "הפסד מדויק", "draw_rate": "שיעור תיקו"},
+        percent=("draw_rate",),
+    )
+    assert "2.7899</bdi>" in rendered and "23.8%</bdi>" in rendered
+    pd.testing.assert_frame_equal(frame, before)
 
 
 def test_chapter_three_keeps_tex_commands_and_score_cells() -> None:
