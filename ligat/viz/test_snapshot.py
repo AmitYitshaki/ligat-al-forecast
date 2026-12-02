@@ -88,13 +88,16 @@ def paired_losses(predictions: pd.DataFrame) -> pd.DataFrame:
     if losses.isna().any().any() or len(losses) < 2:
         raise ValueError("Every model must score the same games")
     delta = losses.rsub(losses[ELO], axis=0)
+    standard_error = delta.std(ddof=1) / np.sqrt(len(delta))
+    mean = delta.mean()
     return (
         pd.DataFrame(
             {
                 "games": len(delta),
                 "log_loss": losses.mean(),
-                "improvement": delta.mean(),
-                "se": delta.std(ddof=1) / np.sqrt(len(delta)),
+                "improvement": mean,
+                "se": standard_error,
+                "z": mean / standard_error.where(standard_error.ne(0)),
             }
         )
         .rename_axis("model")

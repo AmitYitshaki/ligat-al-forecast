@@ -20,6 +20,8 @@ def test_snapshot_paired_errors_use_same_game_and_sample_standard_error() -> Non
     assert row.games == 3
     assert row.improvement == pytest.approx(0)
     assert row.se == pytest.approx(1 / np.sqrt(3))
+    assert row.z == pytest.approx(0)
+    assert np.isnan(paired_losses(predictions).set_index("model").at[ELO, "z"])
     with pytest.raises(ValueError, match="same games"):
         paired_losses(predictions.iloc[:-1])
 

@@ -15,6 +15,7 @@ from ligat.evaluate.goals_lambda_bundle import _signed
 from ligat.evaluate.m3_a2 import EXP, PAIRS, V2, replay, verified
 from ligat.evaluate.m3_experiment import GRID_COLUMNS, PROBABILITIES, load_inputs
 from ligat.evaluate.m3_metrics import exact_scores, hda_scores
+from ligat.evaluate.selection import paired_statistics, rule8
 from ligat.models.m3_scores import (
     Candidate,
     ScoreFit,
@@ -28,6 +29,9 @@ from ligat.viz.presentation import rtl_figure as project_rtl
 BLUE = "#2563eb"
 GREEN = "#059669"
 LABELS = {"uniform": "⅓", "elo": "Elo E0050", "b0": "B0"}
+MODEL_LABELS = {"f5": "F5", "glm_base": "GLM", "maher": "Maher", "r1": "R1"}
+BASELINES = ("uniform", "b0", "elo", "r1/C0", "f5/C0", "f5/C4")
+RULE_LABELS = {"passes": "עובר", "fails": "נכשל", "insufficient_evidence": "אין די ראיות"}
 _DIRECTION_MARKS = dict.fromkeys(map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e"))
 
 
@@ -46,6 +50,13 @@ def table(frame: pd.DataFrame, labels: dict[str, str]) -> str:
         show_index=False,
         precision={col: 6 for col in frame.select_dtypes(include="floating")},
     ).content
+
+
+def pair_label(key: str) -> str:
+    if "/" not in key:
+        return LABELS[key]
+    model, shape = key.split("/", 1)
+    return f"{MODEL_LABELS[model]}/{shape}"
 
 
 def load() -> dict[str, Any]:
@@ -151,6 +162,7 @@ def candidates(bundle: dict[str, Any]) -> pd.DataFrame:
         for p, s in zip(dev.pair, dev.exact_log_loss, strict=True)
     ]
     dev["gate"] = [screen.get(p, {}).get("passes_rps_gate", True) for p in dev.pair]
+    dev["pair"] = dev.pair.map(pair_label)
     return dev[
         [
             "pair",
@@ -192,7 +204,7 @@ def rule8_table(bundle: dict[str, Any]) -> pd.DataFrame:
                         "improvement": entry["mean_improvement"],
                         "se": entry["se"],
                         "recent": f"{entry['last5_folds_better']}/5",
-                        "rule8": result["rule8"],
+                        "rule8": RULE_LABELS[result["rule8"]],
                         "gate": result["passes_rps_gate"],
                     }
                 )
@@ -216,7 +228,7 @@ def candidate_chart(bundle: dict[str, Any]) -> Any:
     screen = bundle["decision"]["by_metric"]["exact_log_loss"]["screening"]
     fig = go.Figure(
         go.Bar(
-            x=list(screen),
+            x=[pair_label(key) for key in screen],
             y=[s["entry"]["mean_improvement"] for s in screen.values()],
             error_y={"type": "data", "array": [s["entry"]["se"] for s in screen.values()]},
             marker_color=[BLUE if s["passes_rps_gate"] else "#dc2626" for s in screen.values()],
@@ -240,7 +252,16 @@ def draw_panels(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any, Any, Any]:
             abs(rows.lambda_home - rows.lambda_away), 3, labels=["קרוב", "אמצעי", "רחוק"]
         ),
     )
-    by_stage = forecast.groupby("late")[["C0", "C4", "actual"]].mean().reset_index()
+    by_stage = (
+        forecast.groupby("late")
+        .agg(
+            games=("actual", "size"),
+            C0=("C0", "mean"),
+            C4=("C4", "mean"),
+            actual=("actual", "mean"),
+        )
+        .reset_index()
+    )
     by_stage["late"] = by_stage.late.map({False: "יתר העונה", True: "סוף שלב"})
     fig = go.Figure()
     for key, pair in (("ρ", "f5/C2"), ("C4", "f5/C4")):
@@ -348,23 +369,53 @@ def example(bundle: dict[str, Any]) -> tuple[int, Any, Any]:
     )
     gid = int(row.game_id)
     items = [
-        (pair, bundle["grids"][pair].loc[gid, GRID_COLUMNS].to_numpy(float).reshape(6, 6))
+        (
+            pair_label(pair),
+            bundle["grids"][pair].loc[gid, GRID_COLUMNS].to_numpy(float).reshape(6, 6),
+        )
         for pair in PAIRS
     ]
     return gid, row, _heatmaps(items, (min(int(row.home_goals), 5), min(int(row.away_goals), 5)))
+
+
+def baseline_evidence(bundle: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Compare the signed 13–25 scores and apply the original Rule 8 against Elo."""
+    scope = bundle["scope"]
+    scores = scope.loc[scope.scope.eq("13–25")].set_index("pair")
+    scores = (
+        scores.loc[list(BASELINES), ["hda_log_loss", "hda_rps"]]
+        .rename(index=pair_label)
+        .reset_index()
+    )
+    folds = bundle["folds"]
+    elo = folds.loc[folds.config_id.eq("elo")]
+    rows = []
+    for pair in ("f5/C0", "f5/C4"):
+        stats = paired_statistics(folds.loc[folds.config_id.eq(pair)], elo, score="hda_log_loss")
+        decision = rule8(stats, version=2)
+        rows.append(
+            dict(
+                pair=pair_label(pair),
+                improvement=stats.mean_improvement,
+                se=stats.se,
+                recent=stats.last5_folds_better,
+                status=RULE_LABELS[decision.status],
+            )
+        )
+    return scores, pd.DataFrame(rows)
 
 
 def baseline_chart(bundle: dict[str, Any]) -> Any:
     """Compare the two outcome losses against the preregistered references by season."""
     fig = make_subplots(rows=1, cols=2, subplot_titles=["log loss", "RPS"])
     folds = bundle["folds"]
-    for key in ("uniform", "b0", "elo", "r1/C0", "f5/C0", "f5/C4"):
+    for key in BASELINES:
         rows = folds.loc[folds.config_id.eq(key)]
         for i, field in enumerate(("hda_log_loss", "hda_rps"), 1):
             fig.add_scatter(
                 x=rows.season_id,
                 y=rows[field],
-                name=LABELS.get(key, key),
+                name=pair_label(key),
                 legendgroup=key,
                 showlegend=i == 1,
                 mode="lines+markers",
