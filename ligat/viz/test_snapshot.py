@@ -1,13 +1,20 @@
 """Read-only interpretation of the signed T-016 test snapshot."""
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
 import plotly.graph_objects as go  # type: ignore[import-untyped]
+from plotly.subplots import make_subplots  # type: ignore[import-untyped]
+from scipy.stats import poisson  # type: ignore[import-untyped]
 
+from ligat.evaluate.form_experiment import load_form_experiment
+from ligat.evaluate.goal_diagnostics import poisson_score_matrix
 from ligat.evaluate.m3_a2 import verified
+from ligat.evaluate.m3_experiment import GRID_COLUMNS, PROBABILITIES, load_inputs
+from ligat.evaluate.metrics import EPS, log_loss
 from ligat.evaluate.test_runs import (
     COUNTS,
     OUTPUT,
@@ -22,6 +29,17 @@ from ligat.viz.m3_notebook import _heatmaps, rtl_figure
 
 ELO = "T10 Elo E0050"
 F5 = "T11 F5"
+GOAL_MODELS = {"F5": F5, "GLM": "T12 GLM base", "Maher": "T13 Maher"}
+OUTCOME_STYLE = (
+    ("בית", "#2563EB", "circle"),
+    ("תיקו", "#9CA3AF", "diamond"),
+    ("חוץ", "#F59E0B", "triangle-up"),
+)
+LOSS_METRICS = {
+    "hda_log_loss": "בית/תיקו/חוץ",
+    "poisson_nll": "Poisson NLL",
+    "exact_log_loss": "תוצאה מדויקת",
+}
 M0_FEATURES = (
     "elo_diff",
     "gf_venue_ewma5",
@@ -103,6 +121,267 @@ def paired_losses(predictions: pd.DataFrame) -> pd.DataFrame:
         .rename_axis("model")
         .reset_index()
     )
+
+
+def elo_composition(validation: pd.DataFrame, test: pd.DataFrame) -> tuple[pd.DataFrame, float]:
+    """Keep validation quartile cutoffs fixed and reweight validation loss by test frequencies."""
+    gaps = validation.elo_diff.abs()
+    edges = [-np.inf, *gaps.quantile([0.25, 0.5, 0.75]), np.inf]
+    if (
+        not np.isfinite(validation[["elo_diff", "hda_log_loss"]]).all().all()
+        or not np.isfinite(test[["elo_diff", "hda_log_loss"]]).all().all()
+    ):
+        raise ValueError("Elo composition requires complete match-level gaps and losses")
+    parts = []
+    for label, data in (("val", validation), ("test", test)):
+        bins = pd.cut(data.elo_diff.abs(), edges)
+        rows = data.groupby(bins, observed=False).hda_log_loss.agg(["size", "mean"])
+        if rows["size"].eq(0).any():
+            raise ValueError("Elo composition requires support in every bin")
+        parts.append(
+            pd.DataFrame(
+                {
+                    f"{label}_games": rows["size"],
+                    f"{label}_share": rows["size"] / len(data),
+                    f"{label}_loss": rows["mean"],
+                }
+            )
+        )
+    summary = pd.concat(parts, axis=1)
+    summary.insert(
+        0,
+        "bin",
+        [
+            f"עד {edges[1]:.2f}",
+            f"{edges[1]:.2f}–{edges[2]:.2f}",
+            f"{edges[2]:.2f}–{edges[3]:.2f}",
+            f"מעל {edges[3]:.2f}",
+        ],
+    )
+    return summary.reset_index(drop=True), float(summary.val_loss.dot(summary.test_share))
+
+
+def elo_comparison(bundle: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame, float]:
+    """Join B1 match gaps to B2 held-out losses and the original signed Elo validation."""
+    development, baselines, _ = load_inputs()
+    facts = development["f5"].loc[lambda rows: rows.season_id.ge(13)]
+    probabilities = baselines["elo"].loc[facts.index, PROBABILITIES]
+    validation = facts[["season_id"]].assign(
+        hda_log_loss=log_loss(facts.outcome.to_numpy(np.int64), probabilities.to_numpy(float))
+    )
+    test = bundle["predictions"].loc[lambda rows: rows.model.eq(ELO)].set_index("game_id")
+    m0 = bundle["m0"]
+    home_gap = m0.loc[m0.is_home, "elo_diff"].droplevel("team_id")
+    validation = validation.join(home_gap, validate="1:1")
+    test = test.join(home_gap, validate="1:1")
+    table, estimate = elo_composition(validation, test)
+    periods = (
+        ("13–25", range(13, 26), validation),
+        ("21–25", range(21, 26), validation),
+        ("26", [26], test),
+        ("27", [27], test),
+        ("26–27", [26, 27], test),
+    )
+    rows = []
+    for scope, years, data in periods:
+        part = data.loc[data.season_id.isin(years)]
+        team_gaps = m0.loc[m0.season_id.isin(years), "elo_diff"]
+        rows.append(
+            dict(
+                scope=scope,
+                games=len(part),
+                loss=part.hda_log_loss.mean(),
+                elo_p90=team_gaps.quantile(0.9),
+            )
+        )
+    return pd.DataFrame(rows), table, estimate
+
+
+def train_val_test_loss(table: pd.DataFrame) -> Any:
+    """Group split-specific scores in separate panels so different losses keep their scales."""
+    fig = make_subplots(
+        rows=3, cols=1, subplot_titles=list(LOSS_METRICS.values()), vertical_spacing=0.13
+    )
+    splits = (
+        ("train_26", "אימון לקיפול 26", "#6B7280"),
+        ("train_27", "אימון לקיפול 27", "#9CA3AF"),
+        ("validation", "ולידציה", "#2563EB"),
+        ("validation_recent", "ולידציה 21–25", "#0891B2"),
+        ("test_26", "מבחן 26", "#9333EA"),
+        ("test_27", "מבחן 27", "#F59E0B"),
+    )
+    for panel, key in enumerate(LOSS_METRICS, 1):
+        rows = table.loc[table.metric.eq(key)]
+        for column, label, color in splits:
+            plotted = rows.loc[rows[column].notna()]
+            fig.add_bar(
+                x=plotted.model,
+                y=plotted[column],
+                name=label,
+                marker_color=color,
+                legendgroup=column,
+                showlegend=panel == 1,
+                row=panel,
+                col=1,
+            )
+        fig.update_yaxes(title_text="ממוצע הפסד", row=panel, col=1)
+    fig.update_layout(title="הפסד לפי שלב ההערכה", barmode="group", height=980)
+    return rtl_figure(fig)
+
+
+def example_outcomes(bundle: dict[str, Any]) -> pd.DataFrame:
+    """Score the observed example under each B2 forecast, using its native score support."""
+    chain = bundle["chain"]
+    game = chain["game_id"]
+    home, away = (int(chain["result"][field]) for field in ("home_goals", "away_goals"))
+    rows = bundle["predictions"].loc[lambda records: records.game_id.eq(game)]
+    ruler_support = load_form_experiment().max_goals
+    records = []
+    for row in rows.to_dict(orient="records"):
+        model = row["model"]
+        probabilities = np.array([row[col] for col in GRID_COLUMNS], dtype=float)
+        if np.isfinite(probabilities).all():
+            grid = probabilities.reshape(6, 6)
+        elif not np.isfinite([row["lambda_home"], row["lambda_away"]]).all():
+            grid = None
+        elif model == "T22 EXP-002":
+            goals = np.arange(ruler_support + 1)
+            grid = np.outer(
+                poisson.pmf(goals, row["lambda_home"]), poisson.pmf(goals, row["lambda_away"])
+            )
+            grid /= grid.sum()
+        else:
+            grid = poisson_score_matrix([row["lambda_home"]], [row["lambda_away"]])[0]
+        result = dict(model=model, p_home=row["p_home"], hda_log_loss=row["hda_log_loss"])
+        if grid is not None:
+            p = float(grid[home, away])
+            exact = -np.log(max(p, EPS))
+            saved_loss = row["exact_log_loss"]
+            if np.isfinite(saved_loss) and not np.isclose(saved_loss, exact, rtol=0, atol=1e-14):
+                raise ValueError(f"Example score differs from signed B2 for {model}")
+            result.update(p_exact=p, rank=1 + np.count_nonzero(grid > p), exact_log_loss=exact)
+        records.append(result)
+    return pd.DataFrame(records)
+
+
+def heldout_lambda_matches(bundle: dict[str, Any]) -> dict[str, pd.DataFrame]:
+    """Adapt B2 to the same paired-match contract consumed by both lambda figures."""
+    games = bundle["games"][["home_goals", "away_goals"]]
+    forecasts = bundle["predictions"]
+    return {
+        model: forecasts.loc[forecasts.model.eq(label)]
+        .set_index("game_id")
+        .join(games, validate="1:1")
+        for model, label in GOAL_MODELS.items()
+    }
+
+
+def lambda_path_summary(models: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+    """Use balanced fifths of the signed home-minus-away rate for each model."""
+    parts = []
+    columns = ["lambda_home", "lambda_away", "home_goals", "away_goals"]
+    for model, data in models.items():
+        if len(data) < 5 or not data.index.is_unique or not np.isfinite(data[columns]).all().all():
+            raise ValueError(f"Cannot group incomplete game pairs for {model}")
+        ordered = data.sort_index().assign(gap=data.lambda_home - data.lambda_away)
+        ordered = ordered.sort_values("gap", kind="stable")
+        for fifth, indexes in enumerate(np.array_split(np.arange(len(ordered)), 5), 1):
+            rows = ordered.iloc[indexes]
+            means = rows[columns].mean()
+            errors = rows[["home_goals", "away_goals"]].sem()
+            parts.append(
+                dict(
+                    model=model,
+                    group=fifth,
+                    games=len(rows),
+                    **means.to_dict(),
+                    se_home=errors.home_goals,
+                    se_away=errors.away_goals,
+                    delta_home=means.home_goals - means.lambda_home,
+                    delta_away=means.away_goals - means.lambda_away,
+                )
+            )
+    return pd.DataFrame(parts)
+
+
+def lambda_path_figures(
+    models: Mapping[str, pd.DataFrame], summary: pd.DataFrame
+) -> tuple[Any, Any]:
+    """Build paired rate scatterplots and mean paths on the same scale for both notebooks."""
+    names = list(models)
+    scatter = make_subplots(rows=1, cols=len(names), subplot_titles=names)
+    paths = make_subplots(rows=1, cols=len(names), subplot_titles=names)
+    upper = max(
+        max(float(data[["lambda_home", "lambda_away"]].max().max()) for data in models.values()),
+        float((summary.home_goals + summary.se_home).max()),
+        float((summary.away_goals + summary.se_away).max()),
+    )
+    limit = float(np.ceil(upper * 2) / 2)
+    for panel, (name, data) in enumerate(models.items(), 1):
+        for outcome, (label, color, symbol) in enumerate(OUTCOME_STYLE):
+            rows = data.loc[data.outcome.eq(outcome)]
+            scatter.add_scatter(
+                x=rows.lambda_home,
+                y=rows.lambda_away,
+                name=label,
+                mode="markers",
+                legendgroup=label,
+                showlegend=panel == 1,
+                marker={"color": color, "symbol": symbol, "size": 5, "opacity": 0.55},
+                customdata=rows.index,
+                hovertemplate="משחק %{customdata}<br>בית %{x:.2f}<br>חוץ %{y:.2f}",
+                row=1,
+                col=panel,
+            )
+        rows = summary.loc[summary.model.eq(name)].sort_values("group")
+        hover = "קבוצה %{customdata[0]}, %{customdata[1]} משחקים<br>בית %{x:.2f}<br>חוץ %{y:.2f}"
+        for home, away, label, color in (
+            ("lambda_home", "lambda_away", "חזוי", "#2563EB"),
+            ("home_goals", "away_goals", "בפועל", "#9333EA"),
+        ):
+            errors = (
+                {}
+                if label == "חזוי"
+                else {"error_x": {"array": rows.se_home}, "error_y": {"array": rows.se_away}}
+            )
+            paths.add_scatter(
+                x=rows[home],
+                y=rows[away],
+                name=label,
+                mode="lines+markers+text",
+                text=rows.group,
+                textposition="top center",
+                marker={"color": color},
+                legendgroup=label,
+                showlegend=panel == 1,
+                customdata=rows[["group", "games"]],
+                hovertemplate=hover,
+                row=1,
+                col=panel,
+                **errors,
+            )
+        for fig in (scatter, paths):
+            fig.add_shape(
+                type="line",
+                x0=0,
+                y0=0,
+                x1=limit,
+                y1=limit,
+                row=1,
+                col=panel,
+                line={"color": "#6B7280", "dash": "dash"},
+            )
+            fig.update_xaxes(range=[0, limit], title_text="שערי בית", row=1, col=panel)
+            fig.update_yaxes(
+                range=[0, limit],
+                title_text="שערי חוץ" if panel == 1 else None,
+                scaleanchor="x" if panel == 1 else f"x{panel}",
+                row=1,
+                col=panel,
+            )
+    scatter.update_layout(title="תוחלות שערים לפי התוצאה בפועל", height=470)
+    paths.update_layout(title="תוחלות ושערים בפועל לפי פער החיזוי, עם ±1 SE", height=470)
+    return rtl_figure(scatter), rtl_figure(paths)
 
 
 def coefficients(bundle: dict[str, Any]) -> pd.DataFrame:
