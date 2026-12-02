@@ -47,6 +47,15 @@ HIT_METRICS = (
     "expected_direction",
 )
 HDA_LABELS = ("בית", "תיקו", "חוץ")
+SENSITIVITY_METRICS = {
+    "exact_log_loss": "log loss מדויק",
+    "hda_log_loss": "log loss בית/תיקו/חוץ",
+    "hda_rps": "RPS בית/תיקו/חוץ",
+    "goal_difference_rps": "RPS הפרש שערים",
+    "energy": "Energy",
+    "exact_brier": "Brier מדויק",
+    "marginal_rps": "RPS שולי",
+}
 METRIC_SUFFIXES = ("_log_loss", "_rps", "_brier")
 _DIRECTION_MARKS = dict.fromkeys(map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e"))
 
@@ -157,6 +166,26 @@ def fold_data(bundle: dict[str, Any]) -> pd.DataFrame:
     )
 
 
+def season_forecasts(bundle: dict[str, Any], folds: pd.DataFrame) -> pd.DataFrame:
+    """Align signed rates and replayed draw forecasts on the original game population."""
+    facts = bundle["models"]["f5"]
+    games = facts.loc[facts.season_id.isin(folds.season_id)]
+    rows = folds.set_index("season_id").copy()
+    for model, frame in bundle["models"].items():
+        selected = frame.loc[frame.season_id.isin(rows.index)]
+        if not selected.index.equals(games.index) or not selected.season_id.equals(games.season_id):
+            raise ValueError(f"Season goal totals are unpaired for {model}")
+        rows[MODEL_LABELS[model]] = (
+            (selected.lambda_home + selected.lambda_away).groupby(selected.season_id).mean()
+        )
+    for pair in SCORE_MAP_PAIRS:
+        grid = bundle["grids"][pair]
+        if set(grid.index) != set(games.index) or not grid.index.is_unique:
+            raise ValueError(f"Season draw totals are unpaired for {pair}")
+        rows[pair_label(pair)] = grid.p_draw.reindex(games.index).groupby(games.season_id).mean()
+    return rows.reset_index()
+
+
 def _rank_hits(matrix: Any, outcomes: Any) -> tuple[dict[str, float], Any, Any]:
     flat = matrix.reshape(-1, 36)
     order = np.argsort(-flat, axis=1, kind="stable")
@@ -216,25 +245,35 @@ def fold25_hits(bundle: dict[str, Any]) -> dict[str, Any]:
         saved = next(row for row in bundle["records"][pair] if row["season_id"] == 25)
         if saved["train_end_season"] != 24 or saved["training_games"] != int(training.sum()):
             raise ValueError(f"Unexpected training window for {pair}")
-        home, away = games.lambda_home.to_numpy(float), games.lambda_away.to_numpy(float)
+        train_games = games.loc[training]
+        home, away = (
+            train_games.lambda_home.to_numpy(float),
+            train_games.lambda_away.to_numpy(float),
+        )
         matrix, _ = score_matrices(
             home,
             away,
-            games.late.to_numpy(bool),
+            train_games.late.to_numpy(bool),
             ScoreFit(cast(Candidate, candidate), tuple(saved["coefficients"])),
         )
         hda = match_probabilities(matrix, tail_outcome_fractions(home, away))
         label = pair_label(pair)
+        validation = bundle["grids"][pair].loc[games.index[~training]]
+        validation_matrix = validation[GRID_COLUMNS].to_numpy(float).reshape(-1, 6, 6)
+        validation_hda = validation[PROBABILITIES].to_numpy(float)
         for scope, mask in scopes.items():
-            hit, ranks, first = _rank_hits(matrix[mask], observed_scores[mask])
-            direction, chosen = _direction_hits(hda[mask], observed_hda[mask])
+            grid, probabilities = (
+                (validation_matrix, validation_hda) if scope == "validation" else (matrix, hda)
+            )
+            hit, ranks, first = _rank_hits(grid, observed_scores[mask])
+            direction, chosen = _direction_hits(probabilities, observed_hda[mask])
             results[scope].append(dict(pair=label, games=int(mask.sum()), **hit, **direction))
             if scope == "validation":
                 ranks_by_model[label], modes[label] = ranks, first
                 if pair == "f5/C4":
                     confusion = np.zeros((3, 3), dtype=int)
                     np.add.at(confusion, (observed_hda[mask], chosen), 1)
-                    draw_probability = float(hda[mask, 1].max())
+                    draw_probability = float(np.max(probabilities[:, 1]))
 
     elo = bundle["elo"]
     eligible = facts.loc[facts.season_id.ge(13)]
@@ -400,27 +439,35 @@ def hit_figures(hits: dict[str, Any]) -> tuple[Any, Any, Any, Any, Any]:
 
 
 def season_chart(folds: pd.DataFrame) -> Any:
-    """Render the two observed season rates on separate, aligned scales."""
+    """Compare observed and predicted seasons on separate goals and draw scales."""
+    labels_by_row = (
+        ("goals_per_game", *MODEL_LABELS.values()),
+        ("draw_rate", *(pair_label(pair) for pair in SCORE_MAP_PAIRS)),
+    )
     fig = make_subplots(
-        rows=2, cols=1, shared_xaxes=True, subplot_titles=("שערים למשחק", "תיקו בפועל")
+        rows=2, cols=1, shared_xaxes=True, subplot_titles=("שערים למשחק", "שיעור תיקו")
     )
     labels = [season_label(season) for season in folds.season_id]
-    for row, (field, fmt) in enumerate((("goals_per_game", ".2f"), ("draw_rate", ".1%")), 1):
-        fig.add_scatter(
-            x=folds.season_id,
-            y=folds[field],
-            mode="lines+markers",
-            marker_color=BLUE,
-            customdata=labels,
-            hovertemplate=f"%{{customdata}}<br>%{{y:{fmt}}}<extra></extra>",
-            showlegend=False,
-            row=row,
-            col=1,
-        )
+    for row, (fields, fmt) in enumerate(zip(labels_by_row, (".2f", ".1%"), strict=True), 1):
+        for i, field in enumerate(fields):
+            fig.add_scatter(
+                x=folds.season_id,
+                y=folds[field],
+                name="בפועל" if i == 0 else field,
+                mode="lines+markers",
+                line={"color": "#111827", "width": 3} if i == 0 else None,
+                customdata=labels,
+                hovertemplate=f"%{{customdata}}<br>%{{y:{fmt}}}",
+                legend=f"legend{row}" if row == 2 else "legend",
+                row=row,
+                col=1,
+            )
         fig.update_yaxes(tickformat=fmt, row=row, col=1)
         fig.update_xaxes(tickvals=folds.season_id.tolist(), ticktext=labels, row=row, col=1)
     fig.update_xaxes(tickangle=-45, row=2, col=1)
-    return rtl_figure(fig.update_layout(height=490, title="שערים ותיקו בפועל לפי עונה"))
+    return rtl_figure(
+        fig.update_layout(height=565, title="שערים ותיקו לפי עונה", legend2={"y": 0.45})
+    )
 
 
 def poisson_example() -> tuple[Any, Any, Any]:
@@ -431,7 +478,9 @@ def poisson_example() -> tuple[Any, Any, Any]:
     return matrix[0], rates, _heatmaps([("Poisson עצמאי", matrix[0])], digits=2)
 
 
-def likelihood_profile(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any]:
+def likelihood_profile(
+    bundle: dict[str, Any], *, noise: float | None = None
+) -> tuple[pd.DataFrame, Any]:
     """Scan the original C2 objective on F5's training rows without refitting or writing."""
     games = bundle["models"]["f5"]
     rho_grid = np.arange(-150, 51, dtype=float) / 1000
@@ -470,6 +519,10 @@ def likelihood_profile(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any]:
             marker={"size": [7 if i == best else 0 for i in range(len(losses))]},
         )
     fig.add_vline(x=0, line_dash="dot")
+    if noise is not None:
+        # Mark one paired SE on the original loss axis at the last fold's minimum.
+        minimum = min(fig.data[-1].y)
+        fig.add_hrect(y0=minimum, y1=minimum + noise, fillcolor=BLUE, opacity=0.22, line_width=0)
     fig.update_layout(
         title="פרופיל ההפסד של Dixon–Coles על האימון בכל קיפול",
         xaxis_title="ρ",
@@ -579,15 +632,30 @@ def sensitivity(bundle: dict[str, Any]) -> pd.DataFrame:
         means = {}
         for name, home, away, fit in scenarios:
             home, away = np.maximum(home, 1e-6), np.maximum(away, 1e-6)
-            matrix, _ = score_matrices(home, away, late, fit)
-            p = match_probabilities(matrix, tail_outcome_fractions(home, away))
+            if name == "C0":
+                saved = bundle["grids"]["f5/C0"].loc[fold.index]
+                matrix = saved[GRID_COLUMNS].to_numpy(float).reshape(-1, 6, 6)
+                p = saved[PROBABILITIES].to_numpy(float)
+            else:
+                matrix, _ = score_matrices(home, away, late, fit)
+                p = match_probabilities(matrix, tail_outcome_fractions(home, away))
             metrics = {**exact_scores(matrix, goals), **hda_scores(p, outcomes)}
+            grid_cdf = np.stack((matrix.sum(axis=2), matrix.sum(axis=1)), axis=1).cumsum(axis=2)
+            outcome_cdf = np.arange(5) >= np.minimum(goals, 5)[:, :, None]
+            metrics["marginal_rps"] = ((grid_cdf[:, :, :5] - outcome_cdf) ** 2).mean(axis=(1, 2))
             means[name] = {key: float(value.mean()) for key, value in metrics.items()}
         part = pd.DataFrame.from_dict(means, orient="index")
         parts.append(part.loc["C0"] - part.drop(index="C0"))
-    paired = pd.concat(parts).drop(columns=["predicted_draw", "observed_draw"]).groupby(level=0)
+    differences = pd.concat(parts).drop(columns=["predicted_draw", "observed_draw"])
+    # Dixon–Coles preserves the team marginals. Ignore floating-point roundoff here.
+    differences["marginal_rps"] = differences.marginal_rps.mask(
+        differences.marginal_rps.abs().lt(EPS), 0
+    )
+    paired = differences.groupby(level=0)
     standard_error = paired.std() / np.sqrt(len(parts))
-    return (paired.mean() / standard_error).rename_axis("scenario").reset_index()
+    scores = paired.mean() / standard_error
+    scores["marginal_rps"] = scores.marginal_rps.mask(standard_error.marginal_rps.eq(0), 0)
+    return scores.rename_axis("scenario").reset_index()
 
 
 def dixon_coles_example() -> pd.DataFrame:
@@ -601,6 +669,136 @@ def dixon_coles_example() -> pd.DataFrame:
         }
     ).set_index("shape")
     return rows.T.rename_axis("score").reset_index()
+
+
+def shape_gallery(bundle: dict[str, Any]) -> pd.DataFrame:
+    """Compare fold 25 shapes at the fixed chapter-one rates."""
+    home, away = np.array([1.6]), np.array([1.1])
+    cells = ((0, 0), (1, 1), (2, 2), (1, 0), (0, 1))
+    baseline, _ = score_matrices(home, away, np.array([False]), ScoreFit("C0"))
+    rows = {}
+    for shape, late in (
+        ("C1", False),
+        ("C2", False),
+        ("C3-h1", False),
+        ("C3-h2", False),
+        ("C3-h4", False),
+        ("C4", False),
+        ("C4", True),
+    ):
+        record = next(row for row in bundle["records"][f"f5/{shape}"] if row["season_id"] == 25)
+        fit = ScoreFit(cast(Candidate, shape.split("-")[0]), tuple(record["coefficients"]))
+        matrix, _ = score_matrices(home, away, np.array([late]), fit)
+        label = f"F5/{shape}"
+        if shape == "C4":
+            label += " סוף השלב" if late else " יתר העונה"
+        rows[label] = {f"{h}:{a}": matrix[0, h, a] / baseline[0, h, a] for h, a in cells}
+    return pd.DataFrame(rows).rename_axis("score").reset_index()
+
+
+def shape_effect_chart(values: pd.DataFrame, title: str) -> Any:
+    fig = go.Figure()
+    for label in values.columns.drop("score"):
+        fig.add_bar(x=values.score, y=values[label], base=0, name=label)
+    fig.add_hline(y=1, line_dash="dot")
+    return rtl_figure(fig.update_layout(title=title, barmode="group", yaxis_title="מכפיל"))
+
+
+def stage_rho(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any]:
+    record = next(row for row in bundle["records"]["f5/C4"] if row["season_id"] == 25)
+    intercept, slope, late = record["coefficients"]
+    gap = np.linspace(0, 1.5, 31)
+    values = pd.DataFrame({"gap": gap, "regular": intercept + slope * gap})
+    values["late"] = values.regular + late
+    fig = go.Figure()
+    for key, label in (("regular", "יתר העונה"), ("late", "סוף השלב")):
+        fig.add_scatter(x=values.gap, y=values[key], name=label, mode="lines")
+    fig.add_hline(y=0, line_dash="dot")
+    return values, rtl_figure(
+        fig.update_layout(
+            title="ρ של F5/C4 בקיפול 25", xaxis_title="פער תוחלות שערים", yaxis_title="ρ"
+        )
+    )
+
+
+def sensitivity_chart(preliminary: pd.DataFrame, walk_forward: pd.DataFrame) -> Any:
+    """Keep metric and scenario order fixed, with one zero-centered scale."""
+    metrics = list(SENSITIVITY_METRICS)
+    values = [frame[metrics].to_numpy(float) for frame in (preliminary, walk_forward)]
+    limit = max(float(np.nanmax(np.abs(grid))) for grid in values)
+    fig = make_subplots(rows=1, cols=2, subplot_titles=("הניתוח המקדים", "בתוך הקיפולים"))
+    for col, (frame, grid) in enumerate(zip((preliminary, walk_forward), values, strict=True), 1):
+        fig.add_heatmap(
+            x=list(SENSITIVITY_METRICS.values()),
+            y=frame.scenario,
+            z=grid,
+            coloraxis="coloraxis",
+            texttemplate="%{z:+.1f}",
+            row=1,
+            col=col,
+        )
+    fig.update_yaxes(autorange="reversed")
+    fig.update_xaxes(tickangle=-45, automargin=True)
+    return rtl_figure(
+        fig.update_layout(
+            title="רגישות המדדים לעומת Poisson עצמאי",
+            height=500,
+            coloraxis={"colorscale": "RdBu", "cmin": -limit, "cmax": limit, "cmid": 0},
+        )
+    )
+
+
+def loss_training_chart(values: pd.DataFrame, actual_draw: float) -> Any:
+    fig = make_subplots(
+        rows=2,
+        cols=2,
+        column_titles=["פרמטר", "תיקו חזוי"],
+        row_titles=["Dixon–Coles", "ניפוח תיקו"],
+    )
+    for row, family in enumerate(("ρ", "δ"), 1):
+        family_rows = values.loc[values.family.eq(family)]
+        for col, key in enumerate(("parameter", "draw"), 1):
+            fig.add_scatter(
+                x=family_rows[key],
+                y=family_rows.loss,
+                mode="markers",
+                marker={"size": 9, "color": BLUE},
+                showlegend=False,
+                row=row,
+                col=col,
+            )
+        fig.add_vline(x=actual_draw, line_dash="dot", row=row, col=2)
+        fig.update_xaxes(tickformat=".1%", row=row, col=2)
+    return rtl_figure(fig.update_layout(title="השפעת הפסד האימון על הפרמטר והתיקו", height=570))
+
+
+def normalized_score_chart(values: pd.DataFrame) -> Any:
+    scores = values.set_index("forecast")
+    scaled = scores / scores.min()
+    fig = go.Figure()
+    for label, row in scaled.iterrows():
+        fig.add_bar(x=scaled.columns, y=row, name=label)
+    fig.add_hline(y=1, line_dash="dot")
+    return rtl_figure(
+        fig.update_layout(
+            title="הפסדים יחסיים בדוגמה של 3:3",
+            barmode="group",
+            yaxis_title="פי כמה לעומת ההפסד הנמוך במדד",
+        )
+    )
+
+
+def source_shape_chart(frame: pd.DataFrame) -> Any:
+    source_and_shape = frame.pair.str.split("/", n=1, expand=True)
+    frame = frame.assign(source=source_and_shape[0], shape=source_and_shape[1])
+    fig = go.Figure()
+    for shape, rows in frame.groupby("shape", sort=True):
+        fig.add_scatter(
+            x=rows.source, y=rows.exact_log_loss, name=shape, mode="markers", marker={"size": 10}
+        )
+    return rtl_figure(
+        fig.update_layout(title="מקור התוחלות מול צורת המטריצה", yaxis_title="log loss מדויק")
+    )
 
 
 def candidates(bundle: dict[str, Any]) -> pd.DataFrame:
@@ -750,8 +948,9 @@ def rule8_chart(rules: pd.DataFrame) -> Any:
     fig = make_subplots(rows=1, cols=2, subplot_titles=titles)
     for column, metric in enumerate(titles, 1):
         rows = rules.loc[rules.metric.eq(metric), ["shape", "improvement", "se", "decision"]]
+        rows = rows.assign(shape="F5/" + rows["shape"])
         _forest_points(fig, list(rows.itertuples(index=False, name=None)), col=column)
-    return rtl_figure(fig.update_layout(title="כלל 8 מול Poisson עצמאי על תוחלות F5"))
+    return rtl_figure(fig.update_layout(title="כלל 8 מול F5/C0"))
 
 
 def elo_chart(evidence: pd.DataFrame) -> Any:
@@ -779,7 +978,7 @@ def draw_rate_chart(rates: pd.DataFrame) -> Any:
 
 def stage_chart(rates: pd.DataFrame) -> Any:
     fig = go.Figure()
-    for field, name in (("C0", "C0"), ("C4", "C4"), ("actual", "בפועל")):
+    for field, name in (("C0", "F5/C0"), ("C4", "F5/C4"), ("actual", "בפועל")):
         fig.add_bar(
             x=rates.late,
             y=rates[field],
@@ -792,7 +991,7 @@ def stage_chart(rates: pd.DataFrame) -> Any:
 
 
 def draw_panels(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any, Any, Any]:
-    """Show fold coefficients, end-of-stage draws, balance thirds, and calibration."""
+    """Show fold coefficients and draw rates by stage and balance."""
     f5 = bundle["models"]["f5"]
     rows = f5.reindex(bundle["grids"]["f5/C4"].index)
     forecast = rows[["late", "outcome"]].assign(
@@ -821,26 +1020,50 @@ def draw_panels(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any, Any, Any]:
             fig.add_scatter(
                 x=[r["season_id"] for r in data],
                 y=[r["coefficients"][i] for r in data],
-                name=key if key == "ρ" else f"C4 β{i}",
+                name=key if key == "ρ" else f"F5/C4 β{i}",
                 mode="lines+markers",
             )
     fig.add_hline(y=0)
     fig.update_layout(title="פרמטרי התיקון בכל קיפול", xaxis_title="עונה")
     thirds = forecast.groupby("balance", observed=True)[["C0", "C4", "actual"]].mean()
-    balance = go.Figure([go.Bar(x=thirds.index, y=thirds[col], name=col) for col in thirds])
+    labels = {"C0": "F5/C0", "C4": "F5/C4", "actual": "בפועל"}
+    balance = go.Figure([go.Bar(x=thirds.index, y=thirds[col], name=labels[col]) for col in thirds])
     balance.update_layout(title="תיקו לפי שלישי האיזון", barmode="group", yaxis_tickformat=".0%")
-    cal = go.Figure(go.Scatter(x=[0, 1], y=[0, 1], name="כיול מושלם", line={"color": "#64748b"}))
-    for index, field in enumerate(PROBABILITIES):
-        p = bundle["grids"]["f5/C4"][field]
-        y = rows.outcome.eq(index)
+    return by_stage, rtl_figure(fig), rtl_figure(balance), thirds
+
+
+def draw_calibration(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any]:
+    fig = go.Figure(
+        go.Scatter(x=[0, 1], y=[0, 1], name="כיול מושלם", line={"color": "#64748b", "dash": "dot"})
+    )
+    frames = []
+    for pair in ("f5/C0", "f5/C4", "maher/C2"):
+        p = bundle["grids"][pair].p_draw
+        facts = bundle["models"]["f5"].loc[p.index]
+        y = facts.outcome.eq(1)
         bins = (
-            pd.DataFrame({"p": p, "actual": y}).groupby(np.minimum((10 * p).astype(int), 9)).mean()
+            pd.DataFrame({"p": p, "actual": y})
+            .groupby(np.minimum((10 * p).astype(int), 9).rename("bin"))
+            .agg(p=("p", "mean"), actual=("actual", "mean"), games=("p", "size"))
+            .reset_index()
         )
-        cal.add_scatter(
-            x=bins.p, y=bins.actual, name=("בית", "תיקו", "חוץ")[index], mode="lines+markers"
+        frames.append(bins.assign(pair=pair_label(pair)))
+        fig.add_scatter(
+            x=bins.p,
+            y=bins.actual,
+            name=pair_label(pair),
+            mode="lines+markers",
+            customdata=bins.games,
+            hovertemplate="חזוי: %{x:.1%}<br>בפועל: %{y:.1%}<br>משחקים: %{customdata}",
         )
-    cal.update_layout(title="כיול F5/C4", xaxis_title="הסתברות חזויה", yaxis_title="שכיחות בפועל")
-    return by_stage, rtl_figure(fig), rtl_figure(balance), rtl_figure(cal)
+    fig.update_layout(
+        title="כיול לתיקו",
+        xaxis_title="הסתברות חזויה",
+        yaxis_title="שכיחות בפועל",
+        xaxis_tickformat=".0%",
+        yaxis_tickformat=".0%",
+    )
+    return pd.concat(frames, ignore_index=True), rtl_figure(fig)
 
 
 def _heatmaps(
@@ -1024,20 +1247,25 @@ def baseline_evidence(bundle: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFram
 
 
 def baseline_chart(bundle: dict[str, Any]) -> Any:
-    """Compare the two outcome losses against the preregistered references by season."""
-    fig = make_subplots(rows=1, cols=2, subplot_titles=["log loss", "RPS"])
-    folds = bundle["folds"]
-    for key in BASELINES:
-        rows = folds.loc[folds.config_id.eq(key)]
-        for i, field in enumerate(("hda_log_loss", "hda_rps"), 1):
+    """Show by-season improvement over Elo, on separate model and reference scales."""
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        row_heights=[0.68, 0.32],
+        subplot_titles=["המודלים", "קווי הבסיס"],
+    )
+    folds = bundle["folds"].pivot(index="season_id", columns="config_id", values="hda_log_loss")
+    for row, keys in enumerate((("f5/C0", "f5/C4", "r1/C0"), ("uniform", "b0")), 1):
+        for key in keys:
             fig.add_scatter(
-                x=rows.season_id,
-                y=rows[field],
+                x=folds.index,
+                y=folds["elo"] - folds[key],
                 name=pair_label(key),
-                legendgroup=key,
-                showlegend=i == 1,
                 mode="lines+markers",
-                row=1,
-                col=i,
+                row=row,
+                col=1,
             )
-    return rtl_figure(fig.update_layout(title="בית, תיקו וחוץ לפי עונה"))
+        fig.add_hline(y=0, line_dash="dot", row=row, col=1)
+    fig.update_xaxes(tickvals=folds.index, ticktext=[season_label(s) for s in folds.index], row=2)
+    return rtl_figure(fig.update_layout(title="שיפור ב-log loss בית/תיקו/חוץ מול Elo", height=520))

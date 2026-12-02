@@ -2,18 +2,34 @@ import json
 import re
 from base64 import b64decode
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
 import pytest
+from numpy.typing import NDArray
 
 from ligat.viz.m3_notebook import (
+    SCORE_MAP_PAIRS,
+    SENSITIVITY_METRICS,
     _heatmaps,
     _rank_hits,
+    baseline_chart,
     dixon_coles_example,
+    draw_calibration,
+    fold_data,
     four_cells,
     likelihood_profile,
+    loss_training_chart,
+    normalized_score_chart,
     poisson_example,
+    season_chart,
+    season_forecasts,
+    sensitivity_chart,
+    shape_effect_chart,
+    shape_gallery,
+    source_shape_chart,
+    stage_rho,
     table,
 )
 
@@ -27,6 +43,167 @@ def test_score_rank_uses_matrix_order_for_equal_probabilities() -> None:
     assert ranks.tolist() == [1, 2]
     assert first.tolist() == [18, 18]
     assert metrics["expected_top_1"] == 0.5
+
+
+def _plot_values(values: Any) -> NDArray[np.float64]:
+    if isinstance(values, dict):
+        array = np.frombuffer(b64decode(values["bdata"]), dtype=values["dtype"])
+        shaped = (
+            array.reshape(tuple(int(n) for n in values["shape"].split(",")))
+            if "shape" in values
+            else array
+        )
+        return shaped.astype(float)
+    return np.asarray(values, dtype=float)
+
+
+def test_shape_gallery_uses_fold_25_and_distinguishes_end_of_stage() -> None:
+    fits = {
+        "C1": [0.05],
+        "C2": [-0.06],
+        "C3-h1": [-0.01],
+        "C3-h2": [-0.02],
+        "C3-h4": [-0.03],
+        "C4": [-0.08, -0.02, 0.13],
+    }
+    bundle = {
+        "records": {
+            f"f5/{name}": [
+                {"season_id": 24, "coefficients": [0.0] * len(coefs)},
+                {"season_id": 25, "coefficients": coefs},
+            ]
+            for name, coefs in fits.items()
+        }
+    }
+    table = shape_gallery(bundle).set_index("score")
+    assert list(table.index) == ["0:0", "1:1", "2:2", "1:0", "0:1"]
+    assert table.at["0:0", "F5/C2"] == pytest.approx(1.1056)
+    assert table.at["2:2", "F5/C2"] == 1
+    assert table.iloc[0, -2] > 1 > table.iloc[0, -1]
+    chart = shape_effect_chart(table.reset_index(), "השוואה")
+    np.testing.assert_allclose(_plot_values(chart.data[1].y), table["F5/C2"])
+    assert chart.layout.shapes[0].y0 == chart.layout.shapes[0].y1 == 1
+
+
+def test_stage_rho_uses_raw_gap_and_one_late_offset() -> None:
+    bundle = {
+        "records": {
+            "f5/C4": [{"season_id": 25, "coefficients": [-0.08, -0.02, 0.13]}],
+        }
+    }
+    rows, figure = stage_rho(bundle)
+    assert rows.gap.iloc[-1] == 1.5
+    assert rows.regular.iloc[-1] == pytest.approx(-0.11)
+    np.testing.assert_allclose(rows.late - rows.regular, 0.13)
+    np.testing.assert_allclose(_plot_values(figure.data[1].y), rows.late)
+
+
+def test_season_chart_reuses_game_aligned_draw_probabilities() -> None:
+    facts = pd.DataFrame(
+        {
+            "season_id": [13, 13, 14],
+            "home_goals": [1, 2, 3],
+            "away_goals": [1, 0, 1],
+            "outcome": [1, 0, 0],
+            "lambda_home": [1.0, 2.0, 3.0],
+            "lambda_away": [0.5, 1.0, 2.0],
+        }
+    )
+    grids = {pair: pd.DataFrame({"p_draw": [0.1, 0.3, 0.5]}) for pair in SCORE_MAP_PAIRS}
+    bundle = {
+        "models": {name: facts for name in ("f5", "glm_base", "maher", "r1")},
+        "grids": grids,
+    }
+    rows = season_forecasts(bundle, fold_data(bundle))
+    assert rows["F5"].tolist() == [2.25, 5.0]
+    assert rows["F5/C4"].tolist() == [0.2, 0.5]
+    figure = season_chart(rows)
+    assert len(figure.data) == 11
+    np.testing.assert_allclose(_plot_values(figure.data[-1].y), [0.2, 0.5])
+    grids["f5/C4"] = grids["f5/C4"].iloc[:2]
+    with pytest.raises(ValueError, match="unpaired"):
+        season_forecasts(bundle, fold_data(bundle))
+
+
+def test_sensitivity_heatmaps_share_zero_center_and_seven_metrics() -> None:
+    metrics = list(SENSITIVITY_METRICS)
+    pre = pd.DataFrame([[1] * 7, [-2] * 7], columns=metrics).assign(scenario=["ראשון", "שני"])
+    walk = pre.copy()
+    walk[metrics[-1]] = [0, 3]
+    chart = sensitivity_chart(pre, walk)
+    assert (
+        chart.layout.coloraxis.cmin,
+        chart.layout.coloraxis.cmid,
+        chart.layout.coloraxis.cmax,
+    ) == (
+        -3,
+        0,
+        3,
+    )
+    assert [trace.coloraxis for trace in chart.data] == ["coloraxis", "coloraxis"]
+    np.testing.assert_array_equal(_plot_values(chart.data[1].z), walk[metrics])
+
+
+def test_loss_training_chart_uses_same_observed_draw_line_for_both_shapes() -> None:
+    table = pd.DataFrame(
+        [("ρ", "Energy", -0.04, 0.26), ("δ", "Energy", -0.112, 0.237)],
+        columns=["family", "loss", "parameter", "draw"],
+    )
+    chart = loss_training_chart(table, 0.269)
+    assert len(chart.data) == 4
+    assert [shape.x0 for shape in chart.layout.shapes] == [0.269, 0.269]
+    np.testing.assert_allclose(_plot_values(chart.data[-1].x), [0.237])
+
+
+def test_normalized_score_chart_uses_each_metrics_own_minimum() -> None:
+    table = pd.DataFrame([["2:2", 4, 1], ["3:2", 4, 2]], columns=["forecast", "exact", "margin"])
+    chart = normalized_score_chart(table)
+    np.testing.assert_allclose(_plot_values(chart.data[0].y), [1, 1])
+    np.testing.assert_allclose(_plot_values(chart.data[1].y), [1, 2])
+
+
+def test_source_shape_chart_keeps_scores_on_original_scale() -> None:
+    table = pd.DataFrame(
+        [("F5/C0", 2.78), ("F5/C4", 2.77), ("R1/C0", 2.79)],
+        columns=["pair", "exact_log_loss"],
+    )
+    chart = source_shape_chart(table)
+    assert list(chart.data[0].x) == ["F5", "R1"]
+    np.testing.assert_allclose(_plot_values(chart.data[0].y), [2.78, 2.79])
+    assert chart.data[1].name == "C4"
+
+
+def test_draw_calibration_counts_matches_in_each_probability_bin() -> None:
+    facts = pd.DataFrame({"outcome": [1, 0, 1]}, index=[7, 8, 9])
+    grid = pd.DataFrame({"p_draw": [0.22, 0.28, 0.33]}, index=facts.index)
+    bundle = {
+        "models": {"f5": facts},
+        "grids": {pair: grid for pair in ("f5/C0", "f5/C4", "maher/C2")},
+    }
+    rows, chart = draw_calibration(bundle)
+    assert rows.groupby("pair").games.sum().tolist() == [3, 3, 3]
+    assert [trace.name for trace in chart.data[1:]] == ["F5/C0", "F5/C4", "Maher/C2"]
+    np.testing.assert_allclose(_plot_values(chart.data[1].y), [0.5, 1.0])
+
+
+def test_baseline_chart_subtracts_from_elo_and_separates_references() -> None:
+    rows = [
+        (25, key, score)
+        for key, score in (
+            ("elo", 1.0),
+            ("f5/C0", 0.98),
+            ("f5/C4", 1.01),
+            ("r1/C0", 1.02),
+            ("uniform", 1.1),
+            ("b0", 1.08),
+        )
+    ]
+    chart = baseline_chart(
+        {"folds": pd.DataFrame(rows, columns=["season_id", "config_id", "hda_log_loss"])}
+    )
+    assert [trace.yaxis for trace in chart.data] == ["y", "y", "y", "y2", "y2"]
+    assert _plot_values(chart.data[0].y) == pytest.approx([0.02])
+    assert _plot_values(chart.data[1].y) == pytest.approx([-0.01])
 
 
 def _markdown_sources() -> list[str]:
@@ -150,11 +327,12 @@ def test_c2_profile_excludes_validation_and_checks_saved_rho() -> None:
     )
     fold = dict(season_id=13, training_games=2, half_life=None, coefficients=[-0.15])
     bundle = {"models": {"f5": games}, "records": {"f5/C2": [fold]}}
-    profile, fig = likelihood_profile(bundle)
+    profile, fig = likelihood_profile(bundle, noise=0.000723)
     assert profile.at[0, "rho_grid"] == pytest.approx(-0.15)
     assert profile.at[0, "gain"] == pytest.approx(np.log(1.15))
     assert (fig.data[0].x[0], fig.data[0].x[-1]) == (-0.15, 0.05)
     assert sum(size > 0 for size in fig.data[0].marker.size) == 1
+    assert fig.layout.shapes[-1].y1 - fig.layout.shapes[-1].y0 == pytest.approx(0.000723)
     fold["coefficients"] = [-0.14]
     with pytest.raises(ValueError, match="C2 profile differs"):
         likelihood_profile(bundle)
