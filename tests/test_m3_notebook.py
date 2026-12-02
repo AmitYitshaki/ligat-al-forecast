@@ -9,6 +9,7 @@ import pytest
 
 from ligat.viz.m3_notebook import (
     _heatmaps,
+    _rank_hits,
     dixon_coles_example,
     four_cells,
     likelihood_profile,
@@ -17,6 +18,15 @@ from ligat.viz.m3_notebook import (
 )
 
 NOTEBOOK = Path("notebooks/explore/06_scores.ipynb")
+
+
+def test_score_rank_uses_matrix_order_for_equal_probabilities() -> None:
+    matrix = np.zeros((2, 6, 6))
+    matrix[:, 3, :2] = 0.5
+    metrics, ranks, first = _rank_hits(matrix, np.array([18, 19]))
+    assert ranks.tolist() == [1, 2]
+    assert first.tolist() == [18, 18]
+    assert metrics["expected_top_1"] == 0.5
 
 
 def _markdown_sources() -> list[str]:

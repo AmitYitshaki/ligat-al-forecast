@@ -20,6 +20,7 @@ from ligat.evaluate.lambda_layer import (
     LAMBDA_ROOT,
     LambdaLayerConfig,
     join_lambda_games,
+    load_lambda_layer,
     write_lambda_layer,
 )
 from ligat.evaluate.m3_metrics import calibration_errors, exact_scores, hda_scores
@@ -109,7 +110,9 @@ def _baseline(path: Path, manifest_file: Path, games: pd.DataFrame, **filters: s
     return frame.loc[:, PROBABILITIES]
 
 
-def load_inputs() -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, Any]]:
+def load_inputs(
+    *, read_only: bool = False
+) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, Any]]:
     """Verify the approved M2 bundle and pair signed rates with observed development goals."""
     import json
 
@@ -120,9 +123,8 @@ def load_inputs() -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dic
     r1 = LambdaLayerConfig(
         "glm", {"recipe": "r1", "training_start": 8}, ("is_home", "elo_diff"), "as_evaluated"
     )
-    layer = write_lambda_layer(
-        r1, data, R1_ROOT, provenance=provenance, evaluation_root=spec.output
-    )
+    load_r1 = load_lambda_layer if read_only else write_lambda_layer
+    layer = load_r1(r1, data, R1_ROOT, provenance=provenance, evaluation_root=spec.output)
     native, _ = _native_folds(spec.output, r1, provenance, data)
     exported = layer.set_index(["game_id", "team_id"]).sort_index()
     if not native.index.equals(exported.index):

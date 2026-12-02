@@ -1,13 +1,13 @@
 """Read-only tables and figures for the score-model walkthrough."""
 
 import json
+import re
 from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
 import plotly.graph_objects as go  # type: ignore[import-untyped]
-import plotly.io as pio  # type: ignore[import-untyped]
 from plotly.subplots import make_subplots  # type: ignore[import-untyped]
 from threadpoolctl import threadpool_limits  # type: ignore[import-untyped]
 
@@ -35,6 +35,18 @@ MODEL_LABELS = {"f5": "F5", "glm_base": "GLM", "maher": "Maher", "r1": "R1"}
 BASELINES = ("uniform", "b0", "elo", "r1/C0", "f5/C0", "f5/C4")
 RULE_LABELS = {"passes": "עובר", "fails": "נכשל", "insufficient_evidence": "אין די ראיות"}
 SCORE_MAP_PAIRS = (*PAIRS, "r1/C0")
+FIXED_FREQUENCY = "שכיחות קבועה"
+ALWAYS_HOME = "תמיד בית"
+HIT_METRICS = (
+    "top_1",
+    "top_3",
+    "top_5",
+    "expected_top_1",
+    "mean_rank",
+    "direction",
+    "expected_direction",
+)
+HDA_LABELS = ("בית", "תיקו", "חוץ")
 METRIC_SUFFIXES = ("_log_loss", "_rps", "_brier")
 _DIRECTION_MARKS = dict.fromkeys(map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e"))
 
@@ -49,23 +61,38 @@ def rtl_output(content: str) -> str:
     )
 
 
-def figure_html(figure: Any) -> str:
-    """Create a self-contained output so the direction applies in both viewers."""
-    if figure.layout.title.text:
-        figure.update_layout(title={"x": 1, "xref": "paper", "xanchor": "right"})
-    # Keep numerical axes and Plotly's controls in their original order.
-    plot = pio.to_html(figure, full_html=False, include_plotlyjs=True)
-    return rtl_output(
-        "<style>.notebook-rtl .js-plotly-plot svg text{unicode-bidi:plaintext}</style>"
-        f'<div dir="ltr">{plot}</div>'
-    )
+def _rtl_layout_labels(layout: dict[str, Any]) -> None:
+    """Keep mixed Hebrew labels in reading order inside Plotly's SVG renderer."""
+
+    def direction(text: str) -> str:
+        if re.search(r"[\u0590-\u05ff]", text) and re.search(r"[A-Za-z0-9]", text):
+            return f'<span style="unicode-bidi:plaintext">{text}</span>'
+        return text
+
+    for item in (
+        layout,
+        layout.get("legend", {}),
+        *(value for key, value in layout.items() if re.fullmatch(r"[xy]axis\d*", key)),
+    ):
+        title = item.get("title", {})
+        if title.get("text"):
+            title["text"] = direction(title["text"])
+        if "ticktext" in item:
+            item["ticktext"] = [direction(text) for text in item["ticktext"]]
+    for annotation in layout.get("annotations", []):
+        if annotation.get("text"):
+            annotation["text"] = direction(annotation["text"])
 
 
 def rtl_figure(figure: Any) -> Any:
     """Apply the project style and use Plotly layout for direction."""
     styled = project_rtl(figure)
+    if styled.layout.title.text:
+        styled.update_layout(title={"x": 1, "xref": "paper", "xanchor": "right"})
     payload = json.dumps(json.loads(styled.to_json()), ensure_ascii=False)
-    return pio.from_json(payload.translate(_DIRECTION_MARKS))
+    cleaned = json.loads(payload.translate(_DIRECTION_MARKS))
+    _rtl_layout_labels(cleaned["layout"])
+    return go.Figure(cleaned)
 
 
 def table(
@@ -101,7 +128,7 @@ def load() -> dict[str, Any]:
     """Load the verified results and replay selected matrices from saved coefficients."""
     verified(EXP / "manifest.json")
     verified(V2 / "manifest.json")
-    models, _, _ = load_inputs()
+    models, references, _ = load_inputs(read_only=True)
     records = json.loads((EXP / "fold_parameters.json").read_bytes())
     with threadpool_limits(limits=1):
         grids = {
@@ -112,6 +139,7 @@ def load() -> dict[str, Any]:
         models=models,
         records=records,
         grids=grids,
+        elo=references["elo"],
         decision=_signed(EXP / "selection.json"),
         scope=pd.read_csv(EXP / "scope_metrics.csv"),
         folds=pd.read_csv(EXP / "fold_metrics.csv"),
@@ -126,6 +154,248 @@ def fold_data(bundle: dict[str, Any]) -> pd.DataFrame:
         .groupby("season_id")
         .agg(games=("goals", "size"), goals_per_game=("goals", "mean"), draw_rate=("draw", "mean"))
         .reset_index()
+    )
+
+
+def _rank_hits(matrix: Any, outcomes: Any) -> tuple[dict[str, float], Any, Any]:
+    flat = matrix.reshape(-1, 36)
+    order = np.argsort(-flat, axis=1, kind="stable")
+    ranks = np.argmax(order == outcomes[:, None], axis=1) + 1
+    sorted_probs = np.take_along_axis(flat, order, axis=1)
+    return (
+        {
+            **{f"top_{k}": float(np.mean(ranks <= k)) for k in (1, 3, 5)},
+            **{
+                f"expected_top_{k}": float(sorted_probs[:, :k].sum(axis=1).mean())
+                for k in (1, 3, 5)
+            },
+            "mean_rank": float(ranks.mean()),
+        },
+        ranks,
+        order[:, 0],
+    )
+
+
+def _direction_hits(probabilities: Any, observed: Any) -> tuple[dict[str, float], Any]:
+    chosen = probabilities.argmax(axis=1)
+    return (
+        {
+            "direction": float(np.mean(chosen == observed)),
+            "expected_direction": float(probabilities.max(axis=1).mean()),
+        },
+        chosen,
+    )
+
+
+def fold25_hits(bundle: dict[str, Any]) -> dict[str, Any]:
+    """Replay the last fold's saved parameters on validation and its training population."""
+    facts = bundle["models"]["f5"]
+    if set(facts.season_id) != set(range(11, 26)) or not facts.index.is_unique:
+        raise ValueError("Unexpected population for fold 25")
+    goals = np.minimum(facts[GOALS].to_numpy(np.int64), 5)
+    observed_scores = 6 * goals[:, 0] + goals[:, 1]
+    training = facts.season_id.lt(25).to_numpy()
+    scopes = {"validation": ~training, "training": training}
+    if (training.sum(), (~training).sum()) != (3481, 240):
+        raise ValueError("Unexpected game counts for fold 25")
+    frequencies = np.bincount(observed_scores[training], minlength=36) / training.sum()
+    if frequencies.argmax() != 7:
+        raise ValueError("The training mode differs from 1:1")
+    observed_hda = facts.outcome.to_numpy(np.int64)
+    ranks_by_model, modes = {}, {}
+    results: dict[str, list[dict[str, Any]]] = {name: [] for name in scopes}
+    confusion = None
+    draw_probability = None
+    for pair in SCORE_MAP_PAIRS:
+        model, candidate = pair.split("/")
+        games = bundle["models"][model]
+        if not games.index.equals(facts.index) or not games[["season_id", "late", *GOALS]].equals(
+            facts[["season_id", "late", *GOALS]]
+        ):
+            raise ValueError(f"Unpaired games for {pair}")
+        saved = next(row for row in bundle["records"][pair] if row["season_id"] == 25)
+        if saved["train_end_season"] != 24 or saved["training_games"] != int(training.sum()):
+            raise ValueError(f"Unexpected training window for {pair}")
+        home, away = games.lambda_home.to_numpy(float), games.lambda_away.to_numpy(float)
+        matrix, _ = score_matrices(
+            home,
+            away,
+            games.late.to_numpy(bool),
+            ScoreFit(cast(Candidate, candidate), tuple(saved["coefficients"])),
+        )
+        hda = match_probabilities(matrix, tail_outcome_fractions(home, away))
+        label = pair_label(pair)
+        for scope, mask in scopes.items():
+            hit, ranks, first = _rank_hits(matrix[mask], observed_scores[mask])
+            direction, chosen = _direction_hits(hda[mask], observed_hda[mask])
+            results[scope].append(dict(pair=label, games=int(mask.sum()), **hit, **direction))
+            if scope == "validation":
+                ranks_by_model[label], modes[label] = ranks, first
+                if pair == "f5/C4":
+                    confusion = np.zeros((3, 3), dtype=int)
+                    np.add.at(confusion, (observed_hda[mask], chosen), 1)
+                    draw_probability = float(hda[mask, 1].max())
+
+    elo = bundle["elo"]
+    eligible = facts.loc[facts.season_id.ge(13)]
+    if not elo.index.equals(eligible.index):
+        raise ValueError("Elo coverage differs from seasons 13 through 25")
+    for scope, mask in scopes.items():
+        fixed = np.broadcast_to(frequencies, (int(mask.sum()), 36))
+        hit, ranks, first = _rank_hits(fixed, observed_scores[mask])
+        results[scope].append(dict(pair=FIXED_FREQUENCY, games=int(mask.sum()), **hit))
+        results[scope].append(
+            dict(
+                pair=ALWAYS_HOME,
+                games=int(mask.sum()),
+                direction=float(np.mean(observed_hda[mask] == 0)),
+            )
+        )
+        elo_facts = eligible.loc[
+            eligible.season_id.eq(25) if scope == "validation" else eligible.season_id.lt(25)
+        ]
+        if len(elo_facts) != (240 if scope == "validation" else 2931):
+            raise ValueError("Unexpected Elo game count")
+        direction, _ = _direction_hits(
+            elo.loc[elo_facts.index, PROBABILITIES].to_numpy(float), elo_facts.outcome.to_numpy(int)
+        )
+        results[scope].append(dict(pair="Elo", games=len(elo_facts), **direction))
+        if scope == "validation":
+            ranks_by_model[FIXED_FREQUENCY], modes[FIXED_FREQUENCY] = ranks, first
+
+    return dict(
+        **{scope: pd.DataFrame(rows).set_index("pair") for scope, rows in results.items()},
+        ranks=ranks_by_model,
+        modes=modes,
+        confusion=confusion,
+        draw_probability=draw_probability,
+        frequency=float(frequencies[7]),
+    )
+
+
+def hit_precision(confusion: Any) -> pd.DataFrame:
+    """Precision is undefined for a class that was never predicted."""
+    diagonal = confusion.diagonal()
+    predicted = confusion.sum(axis=0)
+    observed = confusion.sum(axis=1)
+    return pd.DataFrame(
+        {
+            "outcome": HDA_LABELS,
+            "precision": np.divide(
+                diagonal, predicted, out=np.full(3, np.nan), where=predicted != 0
+            ),
+            "recall": np.divide(diagonal, observed, out=np.full(3, np.nan), where=observed != 0),
+        }
+    )
+
+
+def hit_figures(hits: dict[str, Any]) -> tuple[Any, Any, Any, Any, Any]:
+    """Plot rank hits, modal cells, direction errors and average confidence."""
+    bars = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        subplot_titles=("ולידציה: עונה 25", "אימון: עונות 11–24"),
+    )
+    for row, scope in enumerate(("validation", "training"), 1):
+        scores = hits[scope].dropna(subset=["top_1"])
+        for k, color in ((1, BLUE), (3, "#0f766e"), (5, "#ba5b0c")):
+            rate = scores[f"top_{k}"]
+            bars.add_bar(
+                x=scores.index,
+                y=rate,
+                error_y={"array": np.sqrt(rate * (1 - rate) / scores.games)},
+                name=f"top-{k}",
+                marker_color=color,
+                legendgroup=str(k),
+                showlegend=row == 1,
+                row=row,
+                col=1,
+            )
+    bars.update_yaxes(tickformat=".0%", range=[0, 0.65])
+    bars.update_layout(title="פגיעה בתוצאות המדויקות המובילות", barmode="group", height=570)
+
+    curve = go.Figure()
+    k_values = np.arange(1, 11)
+    for label, ranks in hits["ranks"].items():
+        curve.add_scatter(
+            x=k_values,
+            y=(ranks[:, None] <= k_values).mean(axis=0),
+            name=label,
+            mode="lines+markers",
+            line={"dash": "dash"} if label == FIXED_FREQUENCY else None,
+        )
+    curve.update_xaxes(title="מספר התוצאות שנכללות", dtick=1)
+    curve.update_yaxes(tickformat=".0%")
+    curve.update_layout(title="פגיעה מצטברת לפי דירוג בעונה 25")
+
+    modal = go.Figure()
+    modes = hits["modes"]
+    counts = np.array([np.bincount(first, minlength=36) for first in modes.values()])
+    ticks = ("0", "1", "2", "3", "4", "5+")
+    for cell in map(int, np.flatnonzero(counts.sum(axis=0))):
+        modal.add_bar(
+            x=list(modes), y=counts[:, cell], name=f"{ticks[cell // 6]}:{ticks[cell % 6]}"
+        )
+    modal.update_yaxes(title="משחקים")
+    modal.update_layout(title="התוצאה בעלת ההסתברות הגבוהה ביותר", barmode="stack")
+
+    confusion = go.Figure(
+        go.Heatmap(
+            z=hits["confusion"],
+            x=HDA_LABELS,
+            y=HDA_LABELS,
+            texttemplate="%{z}",
+            colorscale="Blues",
+            hovertemplate="בפועל: %{y}<br>חזוי: %{x}<br>משחקים: %{z}<extra></extra>",
+        )
+    )
+    confusion.update_xaxes(title="חזוי")
+    confusion.update_yaxes(title="בפועל", autorange="reversed")
+    confusion.update_layout(title="מטריצת בלבול בעונה 25: F5/C4")
+
+    confidence = make_subplots(rows=1, cols=2, subplot_titles=("תוצאה ראשונה", "בית/תיקו/חוץ"))
+    validation = hits["validation"]
+    for column, (expected, actual) in enumerate(
+        (("expected_top_1", "top_1"), ("expected_direction", "direction")), 1
+    ):
+        rows = validation.dropna(subset=[expected])
+        lower = max(0, float(rows[[expected, actual]].min().min()) - 0.01)
+        upper = float(rows[[expected, actual]].max().max()) + 0.01
+        confidence.add_scatter(
+            x=[lower, upper],
+            y=[lower, upper],
+            mode="lines",
+            line={"color": "#64748b", "dash": "dot"},
+            showlegend=False,
+            hoverinfo="skip",
+            row=1,
+            col=column,
+        )
+        confidence.add_scatter(
+            x=rows[expected],
+            y=rows[actual],
+            text=rows.index,
+            mode="markers",
+            marker={"size": 10, "color": BLUE},
+            hovertemplate="%{text}<br>צפוי: %{x:.2%}<br>בפועל: %{y:.2%}<extra></extra>",
+            showlegend=False,
+            row=1,
+            col=column,
+        )
+        confidence.update_xaxes(
+            title="צפוי", range=[lower, upper], tickformat=".0%", row=1, col=column
+        )
+        confidence.update_yaxes(
+            title="בפועל", range=[lower, upper], tickformat=".0%", row=1, col=column
+        )
+    confidence.update_layout(title="שיעור הפגיעה הצפוי מול שיעור הפגיעה שנמדד")
+    return (
+        rtl_figure(bars),
+        rtl_figure(curve),
+        rtl_figure(modal),
+        rtl_figure(confusion),
+        rtl_figure(confidence),
     )
 
 
