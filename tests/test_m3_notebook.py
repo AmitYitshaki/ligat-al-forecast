@@ -9,6 +9,9 @@ import pandas as pd  # type: ignore[import-untyped]
 import pytest
 from numpy.typing import NDArray
 
+from ligat.evaluate.m3_a2 import PAIRS
+from ligat.evaluate.m3_experiment import GRID_COLUMNS
+from ligat.viz import m3_notebook as viz
 from ligat.viz.m3_notebook import (
     SCORE_MAP_PAIRS,
     SENSITIVITY_METRICS,
@@ -43,6 +46,66 @@ def test_score_rank_uses_matrix_order_for_equal_probabilities() -> None:
     assert ranks.tolist() == [1, 2]
     assert first.tolist() == [18, 18]
     assert metrics["expected_top_1"] == 0.5
+
+
+def test_hit_examples_pick_by_date_then_id_and_keep_score_ties_stable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    games = [20, 11, 22, 10, 12]
+    facts = pd.DataFrame(
+        {
+            "season_id": [25] * 5,
+            "date": pd.to_datetime(
+                ["2024-01-03", "2024-01-02", "2024-01-01", "2024-01-03", "2024-01-01"]
+            ),
+            "home_goals": [0, 1, 1, 0, 1],
+            "away_goals": [0, 1, 1, 0, 1],
+            "lambda_home": [1.2] * 5,
+            "lambda_away": [0.8] * 5,
+        },
+        index=games,
+    )
+    grid = pd.DataFrame(np.zeros((5, 36)), columns=GRID_COLUMNS, index=games)
+    grid.loc[10, ["p_0_0", "p_1_1"]] = 0.3
+    grid.loc[22, ["p_0_0", "p_0_1", "p_1_1"]] = [0.3, 0.3, 0.2]
+
+    def read_teams(
+        path: Path, *, columns: list[str], filters: list[tuple[str, str, Any]]
+    ) -> pd.DataFrame:
+        assert path.name == "matches.parquet"
+        assert filters == [("season_id", "==", 25), ("game_id", "in", [10, 22])]
+        return pd.DataFrame([[10, 1061, 1005], [22, 1005, 1061]], columns=columns)
+
+    monkeypatch.setattr(pd, "read_parquet", read_teams)
+    summaries, top = viz.hit_examples(
+        {"models": {"f5": facts}, "grids": {"f5/C4": grid}},
+        {"ranks": {"F5/C4": [1, 2, 3, 1, 4]}},
+    )
+    assert summaries.game_id.tolist() == [10, 22]
+    assert summaries.result.tolist() == ["0:0", "1:1"]
+    assert summaries.iloc[0].away_team == summaries.iloc[1].home_team == "מכבי חיפה"
+    assert summaries["rank"].tolist() == [1, 3]
+    assert top.loc[top.example.eq("א"), "score"].tolist()[:2] == ["0:0", "1:1"]
+    assert top.loc[top.example.eq("ב"), "score"].tolist()[:3] == ["0:0", "0:1", "1:1"]
+
+
+def test_example_scores_report_exact_log_loss_and_stable_realized_rank() -> None:
+    grid = pd.DataFrame(np.zeros((1, 36)), columns=GRID_COLUMNS, index=[25])
+    grid.loc[25, ["p_0_0", "p_0_1", "p_2_1"]] = [0.2, 0.1, 0.1]
+    grid = grid.assign(p_home=0.3, p_draw=0.3, p_away=0.4)
+    facts = pd.DataFrame({"lambda_home": [1.2], "lambda_away": [1.4]}, index=[25])
+    scores = viz.example_scores(
+        {
+            "models": {key: facts for key in ("f5", "glm_base", "maher")},
+            "grids": {pair: grid for pair in PAIRS},
+        },
+        25,
+        2,
+        1,
+    )
+    assert scores["rank"].tolist() == [3] * 4
+    assert scores["mode"].tolist() == ["0:0"] * 4
+    np.testing.assert_allclose(scores.exact_log_loss.to_numpy(float), -np.log(0.1))
 
 
 def _plot_values(values: Any) -> NDArray[np.float64]:

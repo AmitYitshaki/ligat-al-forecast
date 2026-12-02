@@ -8,6 +8,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
 import plotly.graph_objects as go  # type: ignore[import-untyped]
+import yaml
 from plotly.subplots import make_subplots  # type: ignore[import-untyped]
 from threadpoolctl import threadpool_limits  # type: ignore[import-untyped]
 
@@ -186,9 +187,19 @@ def season_forecasts(bundle: dict[str, Any], folds: pd.DataFrame) -> pd.DataFram
     return rows.reset_index()
 
 
+def _score_order(probabilities: Any) -> Any:
+    """Rank exact scores in descending probability, keeping matrix order for ties."""
+    return np.argsort(-probabilities, axis=-1, kind="stable")
+
+
+def _score_label(cell: int) -> str:
+    goals = ("0", "1", "2", "3", "4", "5+")
+    return f"{goals[cell // 6]}:{goals[cell % 6]}"
+
+
 def _rank_hits(matrix: Any, outcomes: Any) -> tuple[dict[str, float], Any, Any]:
     flat = matrix.reshape(-1, 36)
-    order = np.argsort(-flat, axis=1, kind="stable")
+    order = _score_order(flat)
     ranks = np.argmax(order == outcomes[:, None], axis=1) + 1
     sorted_probs = np.take_along_axis(flat, order, axis=1)
     return (
@@ -326,6 +337,55 @@ def hit_precision(confusion: Any) -> pd.DataFrame:
             "recall": np.divide(diagonal, observed, out=np.full(3, np.nan), where=observed != 0),
         }
     )
+
+
+def hit_examples(bundle: dict[str, Any], hits: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Select the first exact hit and first second-or-third hit from fold 25."""
+    facts = bundle["models"]["f5"].loc[lambda rows: rows.season_id.eq(25)]
+    ranked = facts.assign(rank=hits["ranks"]["F5/C4"]).rename_axis("game_id")
+    ranked = ranked.sort_values(["date", "game_id"])
+    chosen = (
+        ("א", ranked.loc[ranked["rank"].eq(1)].iloc[0]),
+        ("ב", ranked.loc[ranked["rank"].isin((2, 3))].iloc[0]),
+    )
+    game_ids = [row.name for _, row in chosen]
+    teams = pd.read_parquet(
+        Path("data/clean/matches.parquet"),
+        columns=["game_id", "home_team_id", "away_team_id"],
+        filters=[("season_id", "==", 25), ("game_id", "in", game_ids)],
+    ).set_index("game_id")
+    if not teams.index.is_unique or set(teams.index) != set(game_ids):
+        raise ValueError("Example team metadata does not match the selected games")
+    team_config = yaml.safe_load(Path("config/teams.yaml").read_text(encoding="utf8"))
+    names = {team["team_id"]: team["name_he"] for team in team_config["teams"]}
+    grid = bundle["grids"]["f5/C4"]
+    summaries, top_scores = [], []
+    for label, row in chosen:
+        teams_row = teams.loc[row.name]
+        probability = grid.loc[row.name, GRID_COLUMNS].to_numpy(float)
+        summaries.append(
+            {
+                "example": label,
+                "game_id": row.name,
+                "date": row.date.strftime("%Y-%m-%d"),
+                "home_team": names[teams_row.home_team_id],
+                "away_team": names[teams_row.away_team_id],
+                "home_lambda": row.lambda_home,
+                "away_lambda": row.lambda_away,
+                "result": f"{row.home_goals}:{row.away_goals}",
+                "rank": int(row["rank"]),
+            }
+        )
+        for rank, cell in enumerate(_score_order(probability)[:5], 1):
+            top_scores.append(
+                dict(
+                    example=label,
+                    rank=rank,
+                    score=_score_label(int(cell)),
+                    probability=probability[cell],
+                )
+            )
+    return pd.DataFrame(summaries), pd.DataFrame(top_scores)
 
 
 def hit_figures(hits: dict[str, Any]) -> tuple[Any, Any, Any, Any, Any]:
@@ -566,17 +626,20 @@ def example_scores(bundle: dict[str, Any], game: int, home: int, away: int) -> p
     for pair in PAIRS:
         facts = bundle["models"][pair.split("/")[0]].loc[game]
         grid = bundle["grids"][pair].loc[game]
-        cells = grid[GRID_COLUMNS].to_numpy(float).reshape(6, 6)
-        mode_h, mode_a = np.unravel_index(cells.argmax(), cells.shape)
-        labels = ("0", "1", "2", "3", "4", "5+")
+        cells = grid[GRID_COLUMNS].to_numpy(float)
+        actual = 6 * min(home, 5) + min(away, 5)
+        order = _score_order(cells)
+        probability = cells[actual]
         rows.append(
             dict(
                 pair=pair_label(pair),
                 home=facts.lambda_home,
                 away=facts.lambda_away,
                 **grid[PROBABILITIES].to_dict(),
-                p_actual=cells[min(home, 5), min(away, 5)],
-                mode=f"{labels[mode_h]}:{labels[mode_a]}",
+                p_actual=probability,
+                mode=_score_label(int(order[0])),
+                rank=int(np.flatnonzero(order == actual)[0] + 1),
+                exact_log_loss=float(-np.log(max(probability, EPS))),
             )
         )
     return pd.DataFrame(rows)
