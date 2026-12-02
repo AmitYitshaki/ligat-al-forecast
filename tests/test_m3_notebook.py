@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -6,6 +7,15 @@ import pandas as pd  # type: ignore[import-untyped]
 import pytest
 
 from ligat.viz.m3_notebook import _heatmaps, dixon_coles_example, four_cells, likelihood_profile
+
+NOTEBOOK = Path("notebooks/explore/06_scores.ipynb")
+
+
+def _markdown_sources() -> list[str]:
+    notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    return [
+        "".join(cell["source"]) for cell in notebook["cells"] if cell["cell_type"] == "markdown"
+    ]
 
 
 def test_four_cells_show_dixon_coles_multipliers() -> None:
@@ -31,22 +41,28 @@ def test_actual_score_marker_keeps_home_on_vertical_axis() -> None:
 
 
 def test_score_notebook_and_its_module_contain_no_direction_marks() -> None:
-    marks = (chr(0x200E), chr(0x200F))
-    notebook = Path("notebooks/explore/06_scores.ipynb")
-    content = json.dumps(json.loads(notebook.read_text(encoding="utf-8")), ensure_ascii=False)
+    marks = r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+    content = json.dumps(json.loads(NOTEBOOK.read_text(encoding="utf-8")), ensure_ascii=False)
     module = Path("ligat/viz/m3_notebook.py").read_text(encoding="utf-8")
-    assert all(mark not in content and mark not in module for mark in marks)
+    assert not re.search(marks, content + module)
     figure_json = _heatmaps([("תוצאה 1:0", np.full((6, 6), 1 / 36))]).to_json()
     rendered = json.dumps(json.loads(figure_json), ensure_ascii=False)
-    assert all(mark not in rendered for mark in marks)
+    assert not re.search(marks, rendered)
+
+
+def test_score_notebook_markdown_has_explicit_rtl_wrappers() -> None:
+    sections = _markdown_sources()
+    assert sections
+    for section in sections:
+        assert section.startswith('<div dir="rtl"')
+        assert section.endswith("\n\n</div>")
 
 
 def test_chapter_three_keeps_tex_commands_and_score_cells() -> None:
-    notebook = json.loads(Path("notebooks/explore/06_scores.ipynb").read_text(encoding="utf-8"))
     source = next(
         source
-        for cell in notebook["cells"]
-        if (source := "".join(cell["source"])).startswith("## 3 ·")
+        for source in _markdown_sources()
+        if re.search(r"^## (?:<bdi dir=\"ltr\">3</bdi>|3) ·", source, re.MULTILINE)
     )
     assert r"\rho=-0.06" in source
     assert r"\tau_{00}" in source
@@ -61,11 +77,7 @@ def test_chapter_three_keeps_tex_commands_and_score_cells() -> None:
 
 
 def test_score_notebook_has_a_separate_data_chapter() -> None:
-    content = json.loads(Path("notebooks/explore/06_scores.ipynb").read_text(encoding="utf-8"))
-    sections = [
-        "".join(cell["source"]) for cell in content["cells"] if cell["cell_type"] == "markdown"
-    ]
-    assert sum(section.startswith("## 1א · הדאטה") for section in sections) == 1
+    assert sum("\n## 1א · הדאטה\n" in section for section in _markdown_sources()) == 1
 
 
 def test_c2_profile_excludes_validation_and_checks_saved_rho() -> None:

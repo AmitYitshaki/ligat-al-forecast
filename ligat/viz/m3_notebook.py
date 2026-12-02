@@ -36,6 +36,28 @@ RULE_LABELS = {"passes": "עובר", "fails": "נכשל", "insufficient_evidence
 _DIRECTION_MARKS = dict.fromkeys(map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e"))
 
 
+def rtl_output(content: str) -> str:
+    """Right-align a notebook output and keep its table columns in RTL order."""
+    return (
+        '<div dir="rtl" class="notebook-rtl" style="text-align:right">'
+        "<style>.notebook-rtl table{margin-left:auto;margin-right:0;direction:rtl}"
+        ".notebook-rtl :is(p,li,th,td){text-align:right}</style>"
+        f"{content}</div>"
+    )
+
+
+def figure_html(figure: Any) -> str:
+    """Create a self-contained output so the direction applies in both viewers."""
+    if figure.layout.title.text:
+        figure.update_layout(title={"x": 1, "xref": "paper", "xanchor": "right"})
+    # Keep numerical axes and Plotly's controls in their original order.
+    plot = pio.to_html(figure, full_html=False, include_plotlyjs=True)
+    return rtl_output(
+        "<style>.notebook-rtl .js-plotly-plot svg text{unicode-bidi:plaintext}</style>"
+        f'<div dir="ltr">{plot}</div>'
+    )
+
+
 def rtl_figure(figure: Any) -> Any:
     """Apply the project style and use Plotly layout for direction."""
     styled = project_rtl(figure)
