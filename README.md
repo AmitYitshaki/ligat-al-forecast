@@ -48,6 +48,10 @@
 
 בוולידציה המודל שנבחר עבר את Elo לפי כלל 8. במבחן, בשתי עונות בלבד, הוא שקול ל-Elo בתוך הרעש. הפירוט, כולל הפסדי האימון והתוצאה המדויקת: [מחברת 00](reports/notebooks/test_snapshot.html).
 
+אותה שרשרת משמאל לימין, עם התוצאה של כל שלב ומשחק דוגמה:
+
+![Ligat Al Forecast, wide view: each stage with its result and an example match](docs/img/architecture_wide.svg)
+
 ## מחברות ושכבת `prematch`
 
 - **המחברות** נמצאות ב-`notebooks/explore/`. **ב-Git הן נשמרות בלי פלטים** (nbstripout), ולכן אחרי משיכה מריצים Restart & Run All ב-kernel של ה-venv. הגדרת ה-kernel: [`notebooks/explore/README.md`](notebooks/explore/README.md).
