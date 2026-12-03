@@ -1,0 +1,209 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 930" role="img" aria-labelledby="title description" font-family="Helvetica, Arial, sans-serif">
+  <title id="title">Ligat Al Forecast: from league data to match probabilities</title>
+  <desc id="description">Read from the bottom up. Match data feeds pre-match features on the left. The features feed expected-goals models and a scoreline model on the right, which output the probability of every score. Each stage shows its main result. Dashed elements mark the motivation model that was tested and not used, and the future season simulation.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#333"/>
+    </marker>
+    <style>
+      text { fill: #252624; text-anchor: middle; font-size: 16px; }
+      .heading { font-size: 20px; font-weight: 700; }
+      .title { font-size: 30px; font-weight: 700; text-anchor: start; }
+      .subtitle { font-size: 17px; text-anchor: start; fill: #444; }
+      .label { font-weight: 700; }
+      .detail { font-size: 13px; fill: #555; }
+      .note { font-size: 13px; fill: #777; }
+      .side { font-size: 13px; fill: #666; font-style: italic; }
+      .start { text-anchor: start; }
+      .sub { font-size: 12px; }
+      .panel, .box { stroke: #333; stroke-width: 1.5; }
+      .panel { fill: #F3F4F1; }
+      .data { fill: #F9DDE6; }
+      .features { fill: #FFF6C8; }
+      .model { fill: #FBE0C3; }
+      .matrix { fill: #DCEFFA; }
+      .output { fill: #D9F2DC; }
+      .result { fill: #FFFFFF; stroke: #3C8D5A; stroke-width: 1.5; }
+      .result-text { font-size: 13px; fill: #24603A; }
+      .result-strong { font-size: 13px; fill: #24603A; font-weight: 700; }
+      .inactive { fill: #F7F7F7; stroke: #888; stroke-dasharray: 6 4; }
+      .inactive-text { fill: #666; }
+      .flow { fill: none; stroke: #333; stroke-width: 1.6; stroke-linejoin: round; marker-end: url(#arrow); }
+      .dashed { stroke: #888; stroke-dasharray: 6 4; }
+      .swatch { stroke: #333; stroke-width: 1; }
+      .cell { stroke: #fff; stroke-width: 1; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="930" fill="#fff"/>
+
+  <g id="diagram-heading">
+    <text x="50" y="60" class="title">Ligat Al Forecast</text>
+    <text x="50" y="88" class="subtitle">From league data to match probabilities · read bottom-up</text>
+  </g>
+
+  <g id="legend">
+    <rect class="swatch data" x="50" y="110" width="14" height="14" rx="3"/>
+    <text x="70" y="122" class="detail start">data</text>
+    <rect class="swatch features" x="114" y="110" width="14" height="14" rx="3"/>
+    <text x="134" y="122" class="detail start">features</text>
+    <rect class="swatch model" x="202" y="110" width="14" height="14" rx="3"/>
+    <text x="222" y="122" class="detail start">models</text>
+    <rect class="swatch matrix" x="278" y="110" width="14" height="14" rx="3"/>
+    <text x="298" y="122" class="detail start">score model</text>
+    <rect class="swatch result" x="380" y="110" width="14" height="14" rx="3"/>
+    <text x="400" y="122" class="detail start">result</text>
+    <text x="50" y="148" class="detail start">★ chosen  ·  dashed = tested and not used, or next  ·  log loss: lower is better</text>
+  </g>
+
+  <g id="motivation">
+    <rect class="box inactive" x="80" y="196" width="350" height="76" rx="8"/>
+    <text x="255" y="221" class="label inactive-text">M1 · Motivation</text>
+    <text x="255" y="242" class="detail">How much each match matters, by simulation</text>
+    <text x="255" y="259" class="detail">No gain over the Elo rating → not used</text>
+  </g>
+  <text x="273" y="306" class="label" style="fill:#888">✗</text>
+
+  <g id="prematch-features">
+    <rect class="panel" x="50" y="330" width="410" height="340" rx="12"/>
+    <text x="255" y="360" class="heading">M0 · Pre-match features</text>
+    <text x="255" y="379" class="note">notebook 03 · only what is known before kick-off</text>
+    <g id="elo">
+      <rect class="box features" x="70" y="394" width="180" height="54" rx="8"/>
+      <text x="160" y="417" class="label">Elo rating</text>
+      <text x="160" y="435" class="detail">team strength from results</text>
+    </g>
+    <g id="form">
+      <rect class="box features" x="260" y="394" width="180" height="54" rx="8"/>
+      <text x="350" y="417" class="label">Recent form</text>
+      <text x="350" y="435" class="detail">goals for and against</text>
+    </g>
+    <g id="squad-value">
+      <rect class="box features" x="70" y="456" width="180" height="54" rx="8"/>
+      <text x="160" y="479" class="label">Squad value</text>
+      <text x="160" y="497" class="detail">last season, Transfermarkt</text>
+    </g>
+    <g id="schedule">
+      <rect class="box features" x="260" y="456" width="180" height="54" rx="8"/>
+      <text x="350" y="479" class="label">Schedule</text>
+      <text x="350" y="497" class="detail">stage, games left, promoted</text>
+    </g>
+    <g id="nothing-to-play">
+      <rect class="box features" x="70" y="518" width="370" height="54" rx="8"/>
+      <text x="255" y="541" class="label">“Nothing to play for” flag</text>
+      <text x="255" y="559" class="detail">no result left can change the team’s final place</text>
+    </g>
+    <g id="m0-result">
+      <rect class="result" x="70" y="586" width="370" height="64" rx="8"/>
+      <text x="255" y="609" class="result-strong">Elo alone, forecasting 15 seasons one at a time:</text>
+      <text x="255" y="629" class="result-text">log loss 1.0204 vs 1.0850 for league base rates</text>
+    </g>
+  </g>
+
+  <g id="league-eda">
+    <text x="275" y="700" class="note start">League analysis (notebook 02):</text>
+    <text x="275" y="716" class="note start">home edge, draws, end of stage</text>
+  </g>
+  <g id="scrape-and-clean">
+    <rect class="box data" x="70" y="736" width="370" height="56" rx="8"/>
+    <text x="255" y="760" class="label">Scrape &amp; clean · notebooks 01–02</text>
+    <text x="255" y="779" class="detail">4,831 league matches, 2006/07–2026/27</text>
+  </g>
+  <g id="data-input">
+    <text x="255" y="834" class="label">Israel FA match pages · Transfermarkt</text>
+  </g>
+
+  <g id="next">
+    <rect class="box inactive" x="530" y="16" width="620" height="54" rx="8"/>
+    <text x="840" y="39" class="label inactive-text">Next: season simulation → learned correction</text>
+    <text x="840" y="59" class="detail">probability of every final-table position</text>
+  </g>
+
+  <g id="output">
+    <rect class="box output" x="610" y="90" width="460" height="54" rx="8"/>
+    <text x="840" y="113" class="label">Output: probability of every scoreline</text>
+    <text x="840" y="133" class="detail">and of home win / draw / away win</text>
+  </g>
+
+  <g id="scoreline-model">
+    <rect class="panel" x="530" y="168" width="620" height="330" rx="12"/>
+    <text x="840" y="198" class="heading">M3 · Probability of every scoreline</text>
+    <text x="840" y="217" class="note">notebook 06</text>
+    <g id="score-grid">
+      <rect class="box matrix" x="554" y="230" width="572" height="54" rx="8"/>
+      <text x="800" y="253" class="label">6 × 6 score grid → home / draw / away</text>
+      <text x="800" y="271" class="detail">0:0 up to 5+:5+, summing to 100%</text>
+      <rect class="cell" x="1064" y="238" width="6" height="6" fill="#9CC9E6"/><rect class="cell" x="1070" y="238" width="6" height="6" fill="#7DB8E0"/><rect class="cell" x="1076" y="238" width="6" height="6" fill="#BCDDF1"/><rect class="cell" x="1082" y="238" width="6" height="6" fill="#DCEFFA"/><rect class="cell" x="1088" y="238" width="6" height="6" fill="#EEF7FD"/><rect class="cell" x="1094" y="238" width="6" height="6" fill="#F7FBFE"/>
+      <rect class="cell" x="1064" y="244" width="6" height="6" fill="#5FA5D6"/><rect class="cell" x="1070" y="244" width="6" height="6" fill="#4A97CF"/><rect class="cell" x="1076" y="244" width="6" height="6" fill="#9CC9E6"/><rect class="cell" x="1082" y="244" width="6" height="6" fill="#BCDDF1"/><rect class="cell" x="1088" y="244" width="6" height="6" fill="#DCEFFA"/><rect class="cell" x="1094" y="244" width="6" height="6" fill="#EEF7FD"/>
+      <rect class="cell" x="1064" y="250" width="6" height="6" fill="#7DB8E0"/><rect class="cell" x="1070" y="250" width="6" height="6" fill="#5FA5D6"/><rect class="cell" x="1076" y="250" width="6" height="6" fill="#9CC9E6"/><rect class="cell" x="1082" y="250" width="6" height="6" fill="#DCEFFA"/><rect class="cell" x="1088" y="250" width="6" height="6" fill="#EEF7FD"/><rect class="cell" x="1094" y="250" width="6" height="6" fill="#F7FBFE"/>
+      <rect class="cell" x="1064" y="256" width="6" height="6" fill="#BCDDF1"/><rect class="cell" x="1070" y="256" width="6" height="6" fill="#9CC9E6"/><rect class="cell" x="1076" y="256" width="6" height="6" fill="#BCDDF1"/><rect class="cell" x="1082" y="256" width="6" height="6" fill="#EEF7FD"/><rect class="cell" x="1088" y="256" width="6" height="6" fill="#F7FBFE"/><rect class="cell" x="1094" y="256" width="6" height="6" fill="#F7FBFE"/>
+      <rect class="cell" x="1064" y="262" width="6" height="6" fill="#DCEFFA"/><rect class="cell" x="1070" y="262" width="6" height="6" fill="#DCEFFA"/><rect class="cell" x="1076" y="262" width="6" height="6" fill="#EEF7FD"/><rect class="cell" x="1082" y="262" width="6" height="6" fill="#F7FBFE"/><rect class="cell" x="1088" y="262" width="6" height="6" fill="#F7FBFE"/><rect class="cell" x="1094" y="262" width="6" height="6" fill="#F7FBFE"/>
+      <rect class="cell" x="1064" y="268" width="6" height="6" fill="#EEF7FD"/><rect class="cell" x="1070" y="268" width="6" height="6" fill="#EEF7FD"/><rect class="cell" x="1076" y="268" width="6" height="6" fill="#F7FBFE"/><rect class="cell" x="1082" y="268" width="6" height="6" fill="#F7FBFE"/><rect class="cell" x="1088" y="268" width="6" height="6" fill="#F7FBFE"/><rect class="cell" x="1094" y="268" width="6" height="6" fill="#F7FBFE"/>
+    </g>
+    <g id="dixon-coles">
+      <rect class="box matrix" x="554" y="306" width="572" height="72" rx="8"/>
+      <text x="840" y="330" class="label">Dixon–Coles score model ★</text>
+      <text x="840" y="349" class="detail">Low-score correction that depends on how balanced the match is</text>
+      <text x="840" y="365" class="detail">and on the last games of a stage · compared with 4 simpler shapes</text>
+    </g>
+    <g id="score-inputs">
+      <rect class="box features" x="554" y="400" width="572" height="40" rx="8"/>
+      <text x="840" y="425">Inputs: λ<tspan class="sub" dy="4">home</tspan><tspan dy="-4">, λ</tspan><tspan class="sub" dy="4">away</tspan><tspan dy="-4">, their gap, end-of-stage flag</tspan></text>
+    </g>
+    <g id="m3-result">
+      <rect class="result" x="554" y="452" width="572" height="34" rx="8"/>
+      <text x="840" y="474" class="result-text"><tspan class="result-strong">Home / draw / away, 13 seasons:</tspan> log loss 1.0199 vs 1.0233 for Elo</text>
+    </g>
+  </g>
+
+  <g id="expected-goals">
+    <rect class="panel" x="530" y="530" width="620" height="200" rx="12"/>
+    <text x="840" y="560" class="heading">M2 · Expected goals per team (λ)</text>
+    <text x="840" y="579" class="note">notebook 05 · four model families compared</text>
+    <g id="xgboost">
+      <rect class="box model" x="554" y="592" width="572" height="40" rx="8"/>
+      <text x="840" y="617"><tspan class="label">Gradient-boosted trees ★</tspan><tspan class="detail" dx="8">Poisson target, shallow trees</tspan></text>
+    </g>
+    <g id="glm">
+      <rect class="box model" x="554" y="640" width="282" height="40" rx="8"/>
+      <text x="695" y="665"><tspan class="label">Poisson regression</tspan></text>
+    </g>
+    <g id="maher">
+      <rect class="box model" x="844" y="640" width="282" height="40" rx="8"/>
+      <text x="985" y="665"><tspan class="label">Team attack × defence</tspan></text>
+    </g>
+    <g id="m2-result">
+      <rect class="result" x="554" y="688" width="572" height="32" rx="8"/>
+      <text x="840" y="709" class="result-text"><tspan class="result-strong">Goals loss:</tspan> 1.4020 vs 1.4044 for home advantage + Elo</text>
+    </g>
+  </g>
+
+  <g id="test">
+    <rect class="panel" x="530" y="760" width="620" height="146" rx="12"/>
+    <text x="840" y="790" class="heading">Test on two unseen seasons</text>
+    <text x="840" y="809" class="note">2024/25–2025/26 · 476 matches · models frozen · 2026/27 still locked</text>
+    <g id="test-result">
+      <rect class="result" x="554" y="822" width="572" height="72" rx="8"/>
+      <text x="840" y="845" class="result-text"><tspan class="result-strong">Home / draw / away log loss:</tspan> ours 1.0011 · Elo 1.0018 · base rates 1.0808</text>
+      <text x="840" y="864" class="result-text">On par with Elo, clearly better than base rates</text>
+      <text x="840" y="883" class="result-text">Record goal rate 2.79 and 2.97 per game; the model predicted 2.52 and 2.66</text>
+    </g>
+  </g>
+
+  <g id="flow-labels">
+    <text x="858" y="519" class="detail start">λ<tspan class="sub" dy="4">home</tspan><tspan dy="-4">, λ</tspan><tspan class="sub" dy="4">away</tspan></text>
+    <text x="495" y="612" class="detail">features</text>
+  </g>
+
+  <g id="connections">
+    <polyline class="flow" points="255,818 255,794"/>
+    <polyline class="flow" points="255,734 255,672"/>
+    <polyline class="flow dashed" points="255,328 255,274"/>
+    <polyline class="flow" points="460,626 528,626"/>
+    <polyline class="flow" points="840,528 840,500"/>
+    <polyline class="flow" points="840,398 840,380"/>
+    <polyline class="flow" points="840,304 840,286"/>
+    <polyline class="flow" points="840,166 840,146"/>
+    <polyline class="flow dashed" points="840,88 840,72"/>
+  </g>
+</svg>
