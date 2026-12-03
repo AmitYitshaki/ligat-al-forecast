@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Mapping
+from html import escape
 from typing import Any
 
 import numpy as np
@@ -25,7 +26,8 @@ from ligat.evaluate.test_runs import (
     read_block,
 )
 from ligat.models.m2_glm import GLMGoalConfig, glm_design
-from ligat.viz.m3_notebook import _heatmaps, rtl_figure
+from ligat.viz.m3_notebook import _heatmaps, rtl_figure, table
+from ligat.viz.model_names import order_by_family, sort_results
 
 ELO = "T10 Elo E0050"
 F5 = "T11 F5"
@@ -64,6 +66,127 @@ TERMS = {
     "promoted_in": "השפעה של קבוצה שעלתה באותה עונה",
     "opp_promoted_in": "השפעה של יריבה שעלתה באותה עונה",
 }
+TABLE_COLUMNS = {
+    "model": "מודל",
+    "pair": "מטריצת תוצאות",
+    "season_id": "עונה",
+    "season": "עונה",
+    "scope": "תקופה",
+    "date": "תאריך",
+    "rows": "שורות",
+    "games": "משחקים",
+    "test_games": "משחקי מבחן",
+    "changed_games": "משחקים שחיזוים השתנה",
+    "cutoff": "מועד החיתוך",
+    "protected_games": "משחקים מוגנים",
+    "same_day_games": "משחקים באותו יום",
+    "hda_log_loss": "הפסד בית/תיקו/חוץ",
+    "hda_rps": "RPS בית/תיקו/חוץ",
+    "hda_brier": "Brier בית/תיקו/חוץ",
+    "accuracy": "דיוק הניחוש",
+    "ece": "שגיאת כיול",
+    "hda_geometric": "ממוצע גאומטרי לבית/תיקו/חוץ",
+    "poisson_nll": "הפסד Poisson",
+    "elo_contribution_pct": "שיפור מעבר לבית, ביחס ל-Elo",
+    "goal_geometric": "ממוצע גאומטרי לשערים",
+    "exact_log_loss": "הפסד תוצאה מדויקת",
+    "goal_difference_rps": "RPS להפרש שערים",
+    "energy": "ציון Energy",
+    "exact_brier": "Brier לתוצאה מדויקת",
+    "predicted_draw": "תיקו חזוי",
+    "observed_draw": "תיקו בפועל",
+    "actual": "שערים בפועל",
+    "predicted": "שערים חזויים",
+    "decile": "עשירון",
+    "feature": "פיצ׳ר",
+    "median": "חציון",
+    "q10": "אחוזון 10",
+    "q90": "אחוזון 90",
+    "parameter": "פרמטר",
+    "value": "ערך",
+    "team_id": "מזהה קבוצה",
+    "team": "קבוצה",
+    "log_alpha": "לוג כוח התקפה",
+    "log_beta": "לוג כוח הגנה",
+    "log_home_advantage": "לוג יתרון הבית",
+    "attack": "מכפיל התקפה",
+    "defence": "מחלק הגנה",
+    "home_multiplier": "מכפיל בית",
+    "lambda_home": "תוחלת שערי בית",
+    "lambda_away": "תוחלת שערי חוץ",
+    "p_home": "בית",
+    "p_draw": "תיקו",
+    "p_away": "חוץ",
+    "p_actual": "הסתברות לתוצאה שקרתה",
+    "p_exact": "הסתברות לתוצאה המדויקת",
+    "p_actual_exact": "הסתברות לתוצאה המדויקת",
+    "rank": "דירוג התא",
+    "group": "קבוצה",
+    "loss": "הפסד",
+    "coefficient": "מקדם",
+    "as_of": "מועד החיתוך",
+    "checked": "שורות שנבדקו",
+    "protected": "מוגן",
+    "same_day": "משחקים באותו יום",
+}
+PERCENT_COLUMNS = {
+    "p_home",
+    "p_draw",
+    "p_away",
+    "p_actual",
+    "p_exact",
+    "p_actual_exact",
+    "accuracy",
+    "ece",
+    "hda_geometric",
+    "goal_geometric",
+    "predicted_draw",
+    "observed_draw",
+    "elo_contribution_pct",
+    "val_share",
+    "test_share",
+}
+COUNT_COLUMNS = {"games", "rows", "rank", "decile", "group", "test_games", "team_id", "parameter"}
+
+
+def snapshot_table(
+    frame: pd.DataFrame,
+    labels: dict[str, str] | None = None,
+    *,
+    title: str | None = None,
+    metric: str | None = None,
+    family_value: str | None = None,
+    folded: bool = False,
+) -> str:
+    """Format the read-only notebook tables after computations and assertions."""
+    view = frame.copy()
+    if metric is not None:
+        view = sort_results(view, metric)
+    if family_value is not None:
+        view = order_by_family(view, family_value)
+    if "elo_contribution_pct" in view:
+        view["elo_contribution_pct"] = view["elo_contribution_pct"] / 100
+    translations = TABLE_COLUMNS | (labels or {})
+    headers = {col: translations.get(col, col.replace("_", " ")) for col in view}
+    digits = {
+        col: 0 if col in COUNT_COLUMNS else 4 for col in view.select_dtypes(include="floating")
+    }
+    markup = table(
+        view,
+        headers,
+        percent=tuple(PERCENT_COLUMNS & set(view)),
+        digits=digits,
+        model_labels=True,
+        highlight_rows=view.attrs.get("highlight_rows", ()),
+        fixed_precision=True,
+    )
+    if title:
+        markup = (
+            f'<p dir="rtl" style="text-align:right"><strong>{escape(title)}</strong></p>{markup}'
+        )
+    if folded:
+        markup = f'<details dir="rtl"><summary>הטבלה המלאה</summary>{markup}</details>'
+    return markup
 
 
 def load() -> dict[str, Any]:
@@ -163,7 +286,7 @@ def elo_composition(validation: pd.DataFrame, test: pd.DataFrame) -> tuple[pd.Da
 
 def elo_comparison(bundle: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame, float]:
     """Join B1 match gaps to B2 held-out losses and the original signed Elo validation."""
-    development, baselines, _ = load_inputs()
+    development, baselines, _ = load_inputs(read_only=True)
     facts = development["f5"].loc[lambda rows: rows.season_id.ge(13)]
     probabilities = baselines["elo"].loc[facts.index, PROBABILITIES]
     validation = facts[["season_id"]].assign(
@@ -211,7 +334,7 @@ def train_val_test_loss(table: pd.DataFrame) -> Any:
         ("test_27", "מבחן 27", "#F59E0B"),
     )
     for panel, key in enumerate(LOSS_METRICS, 1):
-        rows = table.loc[table.metric.eq(key)]
+        rows = sort_results(table.loc[table.metric.eq(key)], "pooled")
         for column, label, color in splits:
             plotted = rows.loc[rows[column].notna()]
             fig.add_bar(
@@ -436,7 +559,7 @@ def shap_charts(bundle: dict[str, Any]) -> tuple[Any, Any]:
     terms = shap.drop(columns="bias")
     importance = terms.abs().mean().sort_values()
     first = go.Figure(go.Bar(x=importance, y=importance.index, orientation="h"))
-    first.update_layout(title="השפעה ממוצעת על log λ בכל משחקי המבחן", height=480)
+    first.update_layout(title=f"{F5}: השפעה ממוצעת של כל פיצ׳ר, 476 משחקי המבחן", height=480)
     gid = bundle["chain"]["game_id"]
     game = terms.loc[(gid, slice(None), 27), :]
     fact = bundle["chain"]["result"]
@@ -449,7 +572,9 @@ def shap_charts(bundle: dict[str, Any]) -> tuple[Any, Any]:
         second.add_bar(x=values, y=values.index, name=label, orientation="h")
     second.add_vline(x=0)
     second.update_layout(
-        title="איך כל פיצ'ר הזיז את קצב השערים במשחק הדוגמה", barmode="group", height=560
+        title=f"{F5}: איך כל פיצ'ר הזיז את קצב השערים במשחק הדוגמה",
+        barmode="group",
+        height=560,
     )
     return rtl_figure(first), rtl_figure(second)
 
@@ -496,7 +621,7 @@ def drift_charts(bundle: dict[str, Any]) -> tuple[Any, Any]:
     )
     test = goals.loc[goals.season_id.ge(26)]
     fig.add_scatter(x=test.season_id, y=test.predicted, mode="markers+lines", name="תחזית F5")
-    fig.update_layout(title="שיא שערים חדש בשתי עונות המבחן", yaxis_title="שערים למשחק")
+    fig.update_layout(title=f"{F5}: שיא שערים חדש בשתי עונות המבחן", yaxis_title="שערים למשחק")
     deciles = bundle["lambda_calibration"].query('scope == "26–27"')
     upper = float(deciles[["predicted", "observed"]].to_numpy().max())
     calibration = go.Figure(

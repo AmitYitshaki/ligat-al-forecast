@@ -25,6 +25,7 @@ from ligat.models.m3_scores import (
     score_matrices,
     tail_outcome_fractions,
 )
+from ligat.viz.model_names import display_names, model_text
 from ligat.viz.presentation import display_table
 from ligat.viz.presentation import rtl_figure as project_rtl
 from ligat.viz.seasons import season_label
@@ -112,6 +113,9 @@ def table(
     percent: tuple[str, ...] = (),
     digits: dict[str, int] | None = None,
     metric_values: bool = True,
+    model_labels: bool = False,
+    highlight_rows: tuple[int, ...] = (),
+    fixed_precision: bool = False,
 ) -> str:
     """Format printed values while retaining the original comparison data."""
     precision = {
@@ -120,10 +124,13 @@ def table(
     }
     return display_table(
         frame,
-        labels,
+        {column: model_text(label) for column, label in labels.items()} if model_labels else labels,
         percent=percent,
         show_index=False,
         precision=precision | (digits or {}),
+        values=display_names() if model_labels else None,
+        highlight_rows=highlight_rows,
+        fixed_precision=fixed_precision,
     ).content
 
 

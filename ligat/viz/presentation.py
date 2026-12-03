@@ -164,6 +164,8 @@ def display_table(
     precision: Mapping[str, int] | None = None,
     interval_style: Literal["dash", "words"] = "dash",
     unicode_minus: Iterable[str] = (),
+    highlight_rows: Iterable[int] = (),
+    fixed_precision: bool = False,
 ) -> TableDisplay:
     """Return a Hebrew RTL table without modifying data, selecting or aggregating rows.
 
@@ -180,6 +182,7 @@ def display_table(
     rates = set(percent)
     minus_columns = set(unicode_minus)
     translations = values or {}
+    highlighted = set(highlight_rows)
 
     def label(name: Any) -> str:
         key = str(name)
@@ -201,7 +204,7 @@ def display_table(
                 return f"{float(value) * 100:.1f}%"
             if precision and column in precision:
                 digits = precision[column]
-                if value != 0 and abs(value) < 10 ** (-digits):
+                if not fixed_precision and value != 0 and abs(value) < 10 ** (-digits):
                     return f"{value:.2e}"
                 return f"{value:.{digits}f}"
             if float(value).is_integer():
@@ -250,7 +253,7 @@ def display_table(
     headers = index_names + [f[0] for f in fields]
     head = "".join(f"<th>{html.escape(h)}</th>" for h in headers)
     rows = []
-    for index, row in frame.iterrows():
+    for position, (index, row) in enumerate(frame.iterrows()):
         index_values = index if isinstance(index, tuple) else (index,)
         cells = (
             [
@@ -280,7 +283,12 @@ def display_table(
                     continue
                 value = "NA" if "NA" in (lo, hi) else f"{lo.rstrip('%')}–{hi.rstrip('%')}"
             cells.append(escaped(value))
-        rows.append("<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
+        opening = (
+            '<tr style="font-weight:bold;background:#e0e7ff">'
+            if position in highlighted
+            else "<tr>"
+        )
+        rows.append(opening + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
     return TableDisplay(
         '<div dir="rtl" style="text-align:right;overflow-x:auto">'
         "<style>.ligat-table th,.ligat-table td{padding:6px 10px;text-align:right;"
