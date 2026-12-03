@@ -226,22 +226,20 @@ def test_notebook_keeps_approved_b1_b2_sources_and_explains_every_new_code_cell(
     start = next(
         i
         for i, cell in enumerate(cells)
-        if cell["cell_type"] == "markdown" and "<h2>B1 — Elo ו־EXP-001" in "".join(cell["source"])
+        if cell["cell_type"] == "markdown" and 'id="sec-c"' in "".join(cell["source"])
     )
-    guarded = cells[start : start + 96]
-    assert len(guarded) == 96
-    prefix = [{"type": c["cell_type"], "source": "".join(c["source"])} for c in guarded]
-    digest = hashlib.sha256(
-        json.dumps(prefix, ensure_ascii=False, sort_keys=True).encode()
-    ).hexdigest()
-    # R5: approved explanations; exact source guard passed against ea7d30d.
-    assert digest == "de51d65f0ae08e38e70da05c97af6dd5ded8ddcbbe7139adc3c8c250c9a5cb42"
     explanation_start = next(
         i
         for i, cell in enumerate(cells)
-        if cell["cell_type"] == "markdown"
-        and "<h2>חלק C — מהעונה הקודמת אל המידע שלפני השריקה" in "".join(cell["source"])
+        if cell["cell_type"] == "markdown" and 'id="sec-e"' in "".join(cell["source"])
     )
+    code = [
+        "".join(c["source"]) for c in cells[start:explanation_start] if c["cell_type"] == "code"
+    ]
+    assert len(code) == 48
+    digest = hashlib.sha256(json.dumps(code, ensure_ascii=False).encode()).hexdigest()
+    # R5 code stays byte-identical when T-017 moves and renumbers presentation.
+    assert digest == "178a49eb91efcaf321304a891ab90d399cb954b5cc03c1316cdbc0bdfd472a5a"
     for i, cell in enumerate(cells[explanation_start:], explanation_start):
         if cell["cell_type"] == "code":
             assert cells[i - 1]["cell_type"] == "markdown"
