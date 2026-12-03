@@ -3,6 +3,7 @@
 import json
 from collections.abc import Mapping
 from html import escape
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -13,9 +14,10 @@ from scipy.stats import poisson  # type: ignore[import-untyped]
 
 from ligat.evaluate.form_experiment import load_form_experiment
 from ligat.evaluate.goal_diagnostics import poisson_score_matrix
-from ligat.evaluate.m3_a2 import verified
+from ligat.evaluate.m3_a2 import EXP, verified
 from ligat.evaluate.m3_experiment import GRID_COLUMNS, PROBABILITIES, load_inputs
 from ligat.evaluate.metrics import EPS, log_loss
+from ligat.evaluate.selection import paired_statistics
 from ligat.evaluate.test_runs import (
     COUNTS,
     OUTPUT,
@@ -165,6 +167,13 @@ FEATURE_LABELS = {
     "opp_nothing_to_play": "אין ליריבה על מה לשחק",
 }
 TEST_SEASONS = {26: "עונה 26 (2024/25)", 27: "עונה 27 (2025/26)"}
+QUINTILES = ("יתרון חוץ גדול", "יתרון חוץ קטן", "שקול", "יתרון בית קטן", "יתרון בית גדול")
+RATE_MODELS = {
+    "T11 F5": "f5",
+    "T13 Maher": "maher",
+    "T12 GLM base": "glm_base",
+    "T14 R1": "r1",
+}
 
 
 def snapshot_table(
@@ -296,18 +305,23 @@ def elo_composition(validation: pd.DataFrame, test: pd.DataFrame) -> tuple[pd.Da
         0,
         "bin",
         [
-            f"עד {edges[1]:.2f}",
-            f"{edges[1]:.2f}–{edges[2]:.2f}",
-            f"{edges[2]:.2f}–{edges[3]:.2f}",
-            f"מעל {edges[3]:.2f}",
+            f"עד {edges[1]:.0f}",
+            f"{edges[1]:.0f}–{edges[2]:.0f}",
+            f"{edges[2]:.0f}–{edges[3]:.0f}",
+            f"מעל {edges[3]:.0f}",
         ],
     )
     return summary.reset_index(drop=True), float(summary.val_loss.dot(summary.test_share))
 
 
-def elo_comparison(bundle: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame, float]:
+def elo_comparison(
+    bundle: dict[str, Any],
+    development: dict[str, pd.DataFrame] | None = None,
+    baselines: dict[str, pd.DataFrame] | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, float]:
     """Join B1 match gaps to B2 held-out losses and the original signed Elo validation."""
-    development, baselines, _ = load_inputs(read_only=True)
+    if development is None or baselines is None:
+        development, baselines, _ = load_inputs(read_only=True)
     facts = development["f5"].loc[lambda rows: rows.season_id.ge(13)]
     probabilities = baselines["elo"].loc[facts.index, PROBABILITIES]
     validation = facts[["season_id"]].assign(
@@ -339,6 +353,75 @@ def elo_comparison(bundle: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame, 
             )
         )
     return pd.DataFrame(rows), table, estimate
+
+
+def validation_rule8() -> tuple[int, float, float]:
+    """Read the same signed fold statistics as the Rule 8 table in notebook 06."""
+    verified(EXP / "manifest.json")
+    folds = pd.read_csv(EXP / "fold_metrics.csv")
+    model = folds.loc[folds.config_id.eq("f5/C4")]
+    elo = folds.loc[folds.config_id.eq("elo")]
+    stats = paired_statistics(model, elo, score="hda_log_loss")
+    if stats.mean_improvement is None or stats.se is None:
+        raise ValueError("Missing validation evidence for the selected model")
+    return len(model), stats.mean_improvement, stats.se
+
+
+def paired_forest(frame: pd.DataFrame) -> Any:
+    ordered = frame.loc[frame.model.ne(ELO)].sort_values(
+        "improvement", ascending=False, kind="stable"
+    )
+    fig = go.Figure(
+        go.Scatter(
+            x=ordered.improvement,
+            y=ordered.model,
+            mode="markers",
+            error_x={"array": ordered.se, "visible": True},
+            marker={"color": [model_name(key).color for key in ordered.model], "size": 8},
+            hovertemplate="%{y}<br>שיפור %{x:+.4f}<extra></extra>",
+        )
+    )
+    fig.add_vline(x=0, line_dash="dash")
+    fig.update_yaxes(autorange="reversed")
+    fig.update_layout(title="שיפור מזווג מול Elo", xaxis_title="שיפור ב־log loss", height=560)
+    return rtl_figure(fig)
+
+
+def elo_quartile_chart(bins: pd.DataFrame) -> Any:
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    for period, label, color in (("val", "ולידציה", "#2563eb"), ("test", "מבחן", "#7c3aed")):
+        fig.add_bar(x=bins.bin, y=bins[f"{period}_share"], name=f"{label}: חלק", marker_color=color)
+        fig.add_scatter(
+            x=bins.bin,
+            y=bins[f"{period}_loss"],
+            name=f"{label}: הפסד Elo",
+            mode="markers",
+            marker={"color": color, "size": 12, "symbol": "diamond"},
+            secondary_y=True,
+            hovertemplate="%{y:.4f}",
+        )
+    fig.update_yaxes(title_text="חלק המשחקים", tickformat=".0%", secondary_y=False)
+    fig.update_yaxes(title_text="הפסד Elo", secondary_y=True)
+    fig.update_layout(
+        title="הרכב פערי הכוח והפסד Elo לפי רבעון",
+        xaxis_title="פער Elo מוחלט בנקודות",
+        barmode="group",
+    )
+    return rtl_figure(fig)
+
+
+def season_loss_chart(losses: pd.DataFrame) -> Any:
+    fig = go.Figure()
+    for model, row in losses.iterrows():
+        fig.add_scatter(
+            x=list(TEST_SEASONS.values()),
+            y=[row["26"], row["27"]],
+            name=model,
+            mode="lines+markers",
+            hovertemplate="%{y:.4f}",
+        )
+    fig.update_layout(title="השינוי בהפסד בית/תיקו/חוץ בין עונות המבחן", yaxis_title="log loss")
+    return rtl_figure(fig)
 
 
 def train_val_test_loss(table: pd.DataFrame) -> Any:
@@ -580,7 +663,10 @@ def lambda_path_summary(models: Mapping[str, pd.DataFrame], *, groups: int = 5) 
 
 
 def lambda_path_figures(
-    models: Mapping[str, pd.DataFrame], summary: pd.DataFrame
+    models: Mapping[str, pd.DataFrame],
+    summary: pd.DataFrame,
+    *,
+    quintiles: tuple[str, ...] = (),
 ) -> tuple[Any, Any]:
     """Build paired rate scatterplots and mean paths on the same scale for both notebooks."""
     names = list(models)
@@ -609,7 +695,13 @@ def lambda_path_figures(
                 col=panel,
             )
         rows = summary.loc[summary.model.eq(name)].sort_values("group")
-        hover = "קבוצה %{customdata[0]}, %{customdata[1]} משחקים<br>בית %{x:.2f}<br>חוץ %{y:.2f}"
+        group_label = "חמישון" if quintiles else "קבוצה"
+        hover = (
+            f"{group_label} %{{customdata[0]}}, %{{customdata[1]}} משחקים"
+            "<br>בית %{x:.2f}<br>חוץ %{y:.2f}"
+        )
+        display_groups = rows.group.map(dict(enumerate(quintiles, 1))) if quintiles else rows.group
+        display_data = rows.assign(group=display_groups)[["group", "games"]]
         for home, away, label, color in (
             ("lambda_home", "lambda_away", "חזוי", "#2563EB"),
             ("home_goals", "away_goals", "בפועל", "#9333EA"),
@@ -624,12 +716,12 @@ def lambda_path_figures(
                 y=rows[away],
                 name=label,
                 mode="lines+markers+text",
-                text=rows.group,
+                text=display_groups,
                 textposition="top center",
                 marker={"color": color},
                 legendgroup=label,
                 showlegend=panel == 1,
-                customdata=rows[["group", "games"]],
+                customdata=display_data,
                 hovertemplate=hover,
                 row=1,
                 col=panel,
@@ -761,6 +853,119 @@ def goals_by_season(bundle: dict[str, Any]) -> pd.DataFrame:
     return actual.rename(columns={"size": "games", "mean": "actual"}).assign(
         predicted=actual.season_id.map(expected)
     )
+
+
+def goal_forecasts_by_season(
+    bundle: dict[str, Any], development: dict[str, pd.DataFrame]
+) -> pd.DataFrame:
+    """Align the five models' out-of-fold and test rates on the observed seasons."""
+    source = Path("data/derived/exp002/predictions.parquet")
+    envelope = Path("reports/experiments/EXP-002/full/metadata.json")
+    checksums = json.loads(envelope.read_bytes())["files"]
+    if digest(source.read_bytes()) != checksums[source.name]["sha256"]:
+        raise ValueError("EXP-002 validation predictions digest mismatch")
+    columns = ["season_id", "lambda_home", "lambda_away"]
+    references = {model: development[key][columns] for model, key in RATE_MODELS.items()}
+    references["T22 EXP-002"] = pd.read_parquet(
+        source,
+        columns=columns,
+        filters=[("config_id", "==", "P_ewma5_venue_elo"), ("season_id", "<=", 25)],
+    )
+    outcomes = goals_by_season(bundle).drop(columns="predicted").set_index("season_id")
+    forecasts = bundle["predictions"]
+    for model, prediction in references.items():
+        test = forecasts.loc[forecasts.model.eq(model), columns]
+        combined = pd.concat([prediction, test], ignore_index=True)
+        totals = combined.lambda_home + combined.lambda_away
+        outcomes[model] = totals.groupby(combined.season_id).mean()
+    return outcomes.reset_index()
+
+
+def goal_rate_chart(frame: pd.DataFrame) -> Any:
+    fig = go.Figure(go.Bar(x=frame.season_id, y=frame.actual, name="בפועל", marker_color="#cbd5e1"))
+    fig.add_vrect(x0=25.5, x1=27.5, fillcolor="#fef3c7", opacity=0.65, layer="below", line_width=0)
+    for model in [*RATE_MODELS, "T22 EXP-002"]:
+        covered = frame.loc[frame[model].notna()]
+        fig.add_scatter(
+            x=covered.season_id,
+            y=covered[model],
+            name=model,
+            mode="lines+markers",
+            hovertemplate="עונה %{x}: %{y:.2f}<extra></extra>",
+        )
+    fig.update_layout(title="שיא שערים: קצב הליגה בפועל ומחוץ לקיפול", yaxis_title="שערים למשחק")
+    return rtl_figure(fig)
+
+
+def calibration_chart(calibration: pd.DataFrame) -> Any:
+    fig = go.Figure()
+    limit = calibration[["predicted", "observed"]].max().max()
+    fig.add_scatter(
+        x=[0, limit],
+        y=[0, limit],
+        name="כיול מושלם",
+        mode="lines",
+        line={"color": "#6b7280", "dash": "dot"},
+    )
+    for (model, scope), rows in calibration.groupby(["model", "scope"], sort=False):
+        label = "ולידציה 13–25" if scope == "13–25" else "מבחן"
+        style = "dash" if scope == "13–25" else "solid"
+        name = model_name(model)
+        fig.add_scatter(
+            x=rows.predicted,
+            y=rows.observed,
+            name=f"{name.name}: {label}",
+            mode="lines+markers",
+            line={"color": name.color, "dash": style},
+            visible=True if model == F5 else "legendonly",
+            customdata=rows.decile,
+            hovertemplate="עשירון %{customdata}<br>חזוי %{x:.2f}<br>בפועל %{y:.2f}",
+        )
+    fig.update_layout(
+        title="כיול השערים: ולידציה ומבחן",
+        xaxis_title="שערים חזויים לקבוצה",
+        yaxis_title="שערים בפועל לקבוצה",
+    )
+    fig.update_xaxes(range=[0, limit * 1.04])
+    fig.update_yaxes(range=[0, limit * 1.04], scaleanchor="x", scaleratio=1)
+    return rtl_figure(fig)
+
+
+def feature_ranges(frame: pd.DataFrame) -> Any:
+    features = tuple(
+        feature
+        for feature in M0_FEATURES
+        if feature not in {"rounds_to_stage_end", "promoted_in", "nothing_to_play"}
+    )
+    fig = make_subplots(
+        rows=len(features), cols=1, subplot_titles=[FEATURE_LABELS[f] for f in features]
+    )
+    styles = (
+        ("13–25", "ולידציה 13–25", "#64748b"),
+        ("26", TEST_SEASONS[26], "#2563eb"),
+        ("27", TEST_SEASONS[27], "#7c3aed"),
+    )
+    for panel, feature in enumerate(features, 1):
+        for scope, label, color in styles:
+            row = frame.loc[frame.feature.eq(feature) & frame.scope.eq(scope)].iloc[0]
+            fig.add_scatter(
+                x=[row["median"]],
+                y=[label],
+                mode="markers",
+                name=label,
+                marker={"color": color, "size": 7},
+                showlegend=panel == 1,
+                legendgroup=scope,
+                error_x={
+                    "array": [row.q90 - row["median"]],
+                    "arrayminus": [row["median"] - row.q10],
+                    "symmetric": False,
+                },
+                row=panel,
+                col=1,
+            )
+    fig.update_layout(title="סחיפת פיצ׳רים בין הוולידציה למבחן", height=780)
+    return rtl_figure(fig)
 
 
 def drift_charts(bundle: dict[str, Any]) -> tuple[Any, Any]:
