@@ -16,6 +16,7 @@ EXCEPTIONS = {
 # The historical table must retain its original bytes per T-017.
 HISTORICAL_TABLE = "c0a79b44335ddf4478ffa5c6a8dcfa011d41c5a07277ecb8e1352d3f101c195a"
 DIRECTION_CONTROLS = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+MARKDOWN_TABLE = re.compile(r"(?m)^(?:[ \t]*\|[^\n]*(?:\n|$)){2,}")
 
 
 def test_notebook_scope_matches_the_approved_exception() -> None:
@@ -45,7 +46,7 @@ def test_notebook_standard(path: Path) -> None:
         if not DIRECTION_CONTROLS.search(source):
             continue
         assert path.name == "02_league_stats.ipynb" and cell["cell_type"] == "markdown"
-        tables = re.findall(r"(?m)^(?:[ \t]*\|[^\n]*(?:\n|$)){2,}", source)
+        tables = MARKDOWN_TABLE.findall(source)
         protected = [table for table in tables if DIRECTION_CONTROLS.search(table)]
         assert [hashlib.sha256(table.encode()).hexdigest() for table in protected] == [
             HISTORICAL_TABLE

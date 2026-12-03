@@ -39,6 +39,7 @@ RULE_LABELS = {"passes": "עובר", "fails": "נכשל", "insufficient_evidence
 SCORE_MAP_PAIRS = (*PAIRS, "r1/C0")
 FIXED_FREQUENCY = "שכיחות קבועה"
 ALWAYS_HOME = "תמיד בית"
+STAGE_END_LABEL = "ארבעת המשחקים האחרונים בשלב"
 HIT_METRICS = (
     "top_1",
     "top_3",
@@ -771,7 +772,8 @@ def shape_gallery(bundle: dict[str, Any]) -> pd.DataFrame:
 def shape_effect_chart(values: pd.DataFrame, title: str) -> Any:
     fig = go.Figure()
     for label in values.columns.drop("score"):
-        fig.add_bar(x=values.score, y=values[label], base=0, name=label)
+        name = label.replace("סוף השלב", STAGE_END_LABEL)
+        fig.add_bar(x=values.score, y=values[label], base=0, name=name)
     fig.add_hline(y=1, line_dash="dot")
     return rtl_figure(fig.update_layout(title=title, barmode="group", yaxis_title="מכפיל"))
 
@@ -783,7 +785,7 @@ def stage_rho(bundle: dict[str, Any]) -> tuple[pd.DataFrame, Any]:
     values = pd.DataFrame({"gap": gap, "regular": intercept + slope * gap})
     values["late"] = values.regular + late
     fig = go.Figure()
-    for key, label in (("regular", "יתר העונה"), ("late", "סוף השלב")):
+    for key, label in (("regular", "יתר העונה"), ("late", STAGE_END_LABEL)):
         fig.add_scatter(x=values.gap, y=values[key], name=label, mode="lines")
     fig.add_hline(y=0, line_dash="dot")
     return values, rtl_figure(
@@ -1050,9 +1052,10 @@ def draw_rate_chart(rates: pd.DataFrame) -> Any:
 
 def stage_chart(rates: pd.DataFrame) -> Any:
     fig = go.Figure()
+    stages = rates.late.replace({"סוף שלב": STAGE_END_LABEL})
     for field, name in (("C0", "F5/C0"), ("C4", "F5/C4"), ("actual", "בפועל")):
         fig.add_bar(
-            x=rates.late,
+            x=stages,
             y=rates[field],
             name=name,
             texttemplate="%{y:.1%}",
