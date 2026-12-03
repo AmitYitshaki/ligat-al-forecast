@@ -765,7 +765,7 @@ def expanded_glossary(original: str, b: dict[str, Any]) -> str:
             + "</tr>"
         )
     return (
-        '<div dir="rtl" id="glossary"><h2>10 — מילון לפי נושא</h2>'
+        '<div dir="rtl" id="glossary"><h2>מילון מושגים</h2>'
         + "".join(
             "<h3>"
             + name
