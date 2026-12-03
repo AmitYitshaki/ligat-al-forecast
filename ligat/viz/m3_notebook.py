@@ -116,6 +116,7 @@ def table(
     model_labels: bool = False,
     highlight_rows: tuple[int, ...] = (),
     fixed_precision: bool = False,
+    missing: dict[str, str] | None = None,
 ) -> str:
     """Format printed values while retaining the original comparison data."""
     precision = {
@@ -131,6 +132,7 @@ def table(
         values=display_names() if model_labels else None,
         highlight_rows=highlight_rows,
         fixed_precision=fixed_precision,
+        missing=missing,
     ).content
 
 

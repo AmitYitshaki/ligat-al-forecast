@@ -166,6 +166,7 @@ def display_table(
     unicode_minus: Iterable[str] = (),
     highlight_rows: Iterable[int] = (),
     fixed_precision: bool = False,
+    missing: Mapping[str, str] | None = None,
 ) -> TableDisplay:
     """Return a Hebrew RTL table without modifying data, selecting or aggregating rows.
 
@@ -192,7 +193,7 @@ def display_table(
 
     def number(value: Any, column: str) -> str:
         if value is pd.NA or (pd.api.types.is_scalar(value) and pd.isna(value)):
-            return "NA"
+            return (missing or {}).get(column, "NA")
         if f"{column}:{value}" in translations:
             return translations[f"{column}:{value}"]
         if isinstance(value, bool):

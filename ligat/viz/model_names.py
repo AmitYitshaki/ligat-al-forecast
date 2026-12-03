@@ -81,9 +81,13 @@ _ALIASES.update(
         if f"{source}/{shape}" in _MATRICES
     }
 )
+_PRESENTED = {model.name for model in MODELS.values()}
 _LABEL_TOKENS = re.compile(
     r"(?<![\w/])(?:"
-    + "|".join(re.escape(k) for k in sorted(MODELS.keys() | _ALIASES.keys(), key=len, reverse=True))
+    + "|".join(
+        re.escape(key)
+        for key in sorted(MODELS.keys() | _ALIASES.keys() | _PRESENTED, key=len, reverse=True)
+    )
     + r")(?![\w/])"
 )
 
@@ -95,7 +99,9 @@ def model_name(identifier: str) -> ModelName:
 
 def model_text(text: str) -> str:
     """Translate existing figure labels before rendering, never rendered HTML."""
-    return _LABEL_TOKENS.sub(lambda match: model_name(match[0]).name, text)
+    return _LABEL_TOKENS.sub(
+        lambda match: match[0] if match[0] in _PRESENTED else model_name(match[0]).name, text
+    )
 
 
 def display_names() -> dict[str, str]:

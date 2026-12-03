@@ -27,7 +27,7 @@ from ligat.evaluate.test_runs import (
 )
 from ligat.models.m2_glm import GLMGoalConfig, glm_design
 from ligat.viz.m3_notebook import _heatmaps, rtl_figure, table
-from ligat.viz.model_names import order_by_family, sort_results
+from ligat.viz.model_names import model_name, order_by_family, sort_results
 
 ELO = "T10 Elo E0050"
 F5 = "T11 F5"
@@ -147,6 +147,24 @@ PERCENT_COLUMNS = {
     "test_share",
 }
 COUNT_COLUMNS = {"games", "rows", "rank", "decile", "group", "test_games", "team_id", "parameter"}
+FEATURE_LABELS = {
+    "intercept": "בסיס",
+    "elo_pre": "דירוג Elo",
+    "elo_diff": "פער Elo",
+    "is_home": "יתרון בית",
+    "gf_venue_ewma5": "כושר כיבוש",
+    "opp_ga_venue_ewma5": "כושר ספיגה של היריבה",
+    "value_avg_log_ratio": "יחס שווי הסגל",
+    "stage_upper": "פלייאוף עליון",
+    "stage_middle": "פלייאוף אמצעי",
+    "stage_lower": "פלייאוף תחתון",
+    "rounds_to_stage_end": "מחזורים לסוף השלב",
+    "promoted_in": "קבוצה עולה",
+    "opp_promoted_in": "יריבה עולה",
+    "nothing_to_play": "אין לקבוצה על מה לשחק",
+    "opp_nothing_to_play": "אין ליריבה על מה לשחק",
+}
+TEST_SEASONS = {26: "עונה 26 (2024/25)", 27: "עונה 27 (2025/26)"}
 
 
 def snapshot_table(
@@ -157,6 +175,8 @@ def snapshot_table(
     metric: str | None = None,
     family_value: str | None = None,
     folded: bool = False,
+    precision: dict[str, int] | None = None,
+    missing: dict[str, str] | None = None,
 ) -> str:
     """Format the read-only notebook tables after computations and assertions."""
     view = frame.copy()
@@ -175,10 +195,11 @@ def snapshot_table(
         view,
         headers,
         percent=tuple(PERCENT_COLUMNS & set(view)),
-        digits=digits,
+        digits=digits | (precision or {}),
         model_labels=True,
         highlight_rows=view.attrs.get("highlight_rows", ()),
         fixed_precision=True,
+        missing=missing,
     )
     if title:
         markup = (
@@ -349,6 +370,131 @@ def train_val_test_loss(table: pd.DataFrame) -> Any:
             )
         fig.update_yaxes(title_text="ממוצע הפסד", row=panel, col=1)
     fig.update_layout(title="הפסד לפי שלב ההערכה", barmode="group", height=980)
+    return rtl_figure(fig)
+
+
+def feature_overlap(m0: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
+    """Describe development predictors on the fitted GLM scale, without targets."""
+    rows = m0.loc[m0.season_id.between(9, 25)]
+    design = glm_design(rows, GLMGoalConfig("base", 9)).drop(columns="intercept")
+    flags = ["nothing_to_play", "opp_nothing_to_play"]
+    design = design.join(rows[flags].astype(float))
+    vifs = {}
+    for column in design:
+        values = design[column].to_numpy(float)
+        predictors = design.drop(columns=column).assign(intercept=1).to_numpy(float)
+        beta = np.linalg.lstsq(predictors, values, rcond=None)[0]
+        residual = values - predictors @ beta
+        tss = np.square(values - values.mean()).sum()
+        rss = np.square(residual).sum()
+        vifs[column] = tss / rss if rss > np.finfo(float).eps * tss else np.inf
+    return design.corr(), pd.Series(vifs, name="vif").sort_values(ascending=False, kind="stable")
+
+
+def overlap_heatmap(correlations: pd.DataFrame) -> Any:
+    labels = correlations.columns.map(FEATURE_LABELS)
+    fig = go.Figure(
+        go.Heatmap(
+            z=correlations.to_numpy(),
+            x=labels,
+            y=labels,
+            zmin=-1,
+            zmax=1,
+            zmid=0,
+            colorscale="RdBu",
+            texttemplate="%{z:.2f}",
+            colorbar={"title": "מתאם פירסון"},
+        )
+    )
+    fig.update_layout(title="מתאמי הפיצ׳רים בסולם האימון", height=720)
+    fig.update_yaxes(autorange="reversed")
+    return rtl_figure(fig)
+
+
+def vif_chart(vifs: pd.Series) -> Any:
+    fig = go.Figure(
+        go.Bar(
+            x=vifs,
+            y=vifs.index.map(FEATURE_LABELS),
+            orientation="h",
+            marker_color="#2563eb",
+            hovertemplate="%{y}: %{x:.2f}<extra></extra>",
+        )
+    )
+    for cutoff in (5, 10):
+        fig.add_vline(x=cutoff, line_dash="dash", line_color="#6b7280")
+    fig.update_layout(title="עד כמה הפיצ׳רים חופפים", xaxis_title="VIF", height=510)
+    fig.update_yaxes(autorange="reversed")
+    return rtl_figure(fig)
+
+
+def coefficient_chart(frame: pd.DataFrame) -> Any:
+    fig = go.Figure()
+    for season, rows in frame.groupby("season_id", sort=True):
+        fig.add_bar(
+            x=rows.exp,
+            y=rows.term.map(FEATURE_LABELS),
+            name=TEST_SEASONS[season],
+            orientation="h",
+            hovertemplate="%{y}: ×%{x:.3f}<extra></extra>",
+        )
+    fig.add_vline(x=1, line_dash="dash", line_color="#6b7280")
+    label = model_name("T12 GLM base").name
+    fig.update_layout(
+        title=f"{label}: מכפילים על תוחלת השערים",
+        barmode="group",
+        xaxis_title="מכפיל על קצב השערים",
+        height=620,
+    )
+    fig.update_yaxes(autorange="reversed")
+    return rtl_figure(fig)
+
+
+def example_hda_chart(frame: pd.DataFrame) -> Any:
+    ordered = order_by_family(frame, "p_home").iloc[: len(frame)]
+    names = ordered.model.map(lambda identifier: model_name(identifier).name)
+    fig = go.Figure()
+    for column, (label, color, _) in zip(
+        ("p_home", "p_draw", "p_away"), OUTCOME_STYLE, strict=True
+    ):
+        fig.add_bar(
+            x=ordered[column],
+            y=names,
+            orientation="h",
+            name=label,
+            marker_color=color,
+            hovertemplate="%{y}<br>%{x:.1%}",
+        )
+    fig.update_layout(title="בית, תיקו וחוץ במשחק הדוגמה", barmode="stack", height=600)
+    fig.update_xaxes(range=[0, 1], tickformat=".0%")
+    fig.update_yaxes(autorange="reversed")
+    return rtl_figure(fig)
+
+
+def loss_change_chart(table: pd.DataFrame) -> Any:
+    fig = make_subplots(
+        rows=3, cols=1, subplot_titles=list(LOSS_METRICS.values()), vertical_spacing=0.09
+    )
+    for panel, metric in enumerate(LOSS_METRICS, 1):
+        rows = sort_results(table.loc[table.metric.eq(metric)], "pooled")
+        for season, color in ((26, "#2563eb"), (27, "#9333ea")):
+            delta = rows[f"test_{season}"] - rows.validation
+            fig.add_scatter(
+                x=delta,
+                y=rows.model,
+                name=TEST_SEASONS[season],
+                mode="markers",
+                marker_color=color,
+                legendgroup=str(season),
+                showlegend=panel == 1,
+                hovertemplate="%{y}<br>שינוי %{x:+.4f}<extra></extra>",
+                row=panel,
+                col=1,
+            )
+        fig.add_vline(x=0, line_dash="dash", line_color="#6b7280", row=panel, col=1)
+        fig.update_yaxes(autorange="reversed", row=panel, col=1)
+    fig.update_layout(title="שינוי ההפסד מוולידציה למבחן", height=1120)
+    fig.update_xaxes(title_text="הפסד מבחן פחות הפסד ולידציה", row=3, col=1)
     return rtl_figure(fig)
 
 
@@ -558,8 +704,13 @@ def shap_charts(bundle: dict[str, Any]) -> tuple[Any, Any]:
     shap = bundle["f5_shap"].set_index(["game_id", "team_id", "season_id"])
     terms = shap.drop(columns="bias")
     importance = terms.abs().mean().sort_values()
-    first = go.Figure(go.Bar(x=importance, y=importance.index, orientation="h"))
-    first.update_layout(title=f"{F5}: השפעה ממוצעת של כל פיצ׳ר, 476 משחקי המבחן", height=480)
+    first = go.Figure(go.Bar(x=importance, y=importance.index.map(FEATURE_LABELS), orientation="h"))
+    first.update_layout(
+        title=f"{F5}: השפעה ממוצעת של כל פיצ׳ר, 476 משחקי המבחן",
+        xaxis_title="תרומה מוחלטת ממוצעת ללוג תוחלת השערים",
+        yaxis_title="פיצ׳ר",
+        height=480,
+    )
     gid = bundle["chain"]["game_id"]
     game = terms.loc[(gid, slice(None), 27), :]
     fact = bundle["chain"]["result"]
@@ -569,10 +720,12 @@ def shap_charts(bundle: dict[str, Any]) -> tuple[Any, Any]:
         (fact["away_team_id"], "מכבי תל אביב"),
     ):
         values = game.xs(team, level="team_id").iloc[0]
-        second.add_bar(x=values, y=values.index, name=label, orientation="h")
+        second.add_bar(x=values, y=values.index.map(FEATURE_LABELS), name=label, orientation="h")
     second.add_vline(x=0)
     second.update_layout(
         title=f"{F5}: איך כל פיצ'ר הזיז את קצב השערים במשחק הדוגמה",
+        xaxis_title="תרומה ללוג תוחלת השערים",
+        yaxis_title="פיצ׳ר",
         barmode="group",
         height=560,
     )
@@ -591,10 +744,12 @@ def maher_example(bundle: dict[str, Any]) -> pd.DataFrame:
 def example_matrices(bundle: dict[str, Any]) -> Any:
     chain = bundle["chain"]
     result = chain["result"]
-    return _heatmaps(
+    figure = _heatmaps(
         [(name, np.asarray(grid)) for name, grid in chain["score_matrices"].items()],
         (min(result["home_goals"], 5), min(result["away_goals"], 5)),
     )
+    figure.update_layout(title="ארבע תחזיות לתוצאה המדויקת במשחק הדוגמה")
+    return rtl_figure(figure)
 
 
 def goals_by_season(bundle: dict[str, Any]) -> pd.DataFrame:
