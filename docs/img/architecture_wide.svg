@@ -125,12 +125,12 @@
     <g id="xgboost">
       <rect class="box model" x="598" y="222" width="284" height="58" rx="8"/>
       <text x="740" y="246" class="label">Gradient-boosted trees ★</text>
-      <text x="740" y="265" class="detail">Poisson target, shallow trees</text>
+      <text x="740" y="265" class="detail">shallow trees · kept for comparison</text>
     </g>
     <g id="glm">
       <rect class="box model" x="598" y="292" width="284" height="58" rx="8"/>
-      <text x="740" y="316" class="label">Poisson regression</text>
-      <text x="740" y="335" class="detail">log-linear baseline</text>
+      <text x="740" y="316" class="label">Poisson regression ★</text>
+      <text x="740" y="335" class="detail">log-linear · shown on the site</text>
     </g>
     <g id="maher">
       <rect class="box model" x="598" y="362" width="284" height="58" rx="8"/>
@@ -204,8 +204,8 @@
   <g id="next">
     <rect class="box inactive" x="1335" y="612" width="220" height="70" rx="8"/>
     <text x="1445" y="635" class="label inactive-text">Next</text>
-    <text x="1445" y="654" class="detail">season simulation →</text>
-    <text x="1445" y="670" class="detail">final-table probabilities</text>
+    <text x="1445" y="654" class="detail">live forecasts each round,</text>
+    <text x="1445" y="670" class="detail">then season simulation →</text>
   </g>
 
   <g id="results-heading">
@@ -227,17 +227,17 @@
   <g id="m3-result">
     <rect class="result" x="960" y="724" width="320" height="62" rx="8"/>
     <text x="1120" y="749" class="result-strong">Home / draw / away · 13 seasons</text>
-    <text x="1120" y="769" class="result-text">ours 1.0199 vs 1.0233 Elo</text>
+    <text x="1120" y="769" class="result-text">trees 1.0199 · regression 1.0208 · Elo 1.0233</text>
   </g>
   <g id="test-result">
     <rect class="result" x="1320" y="724" width="250" height="122" rx="8"/>
     <text x="1445" y="749" class="result-strong">Test · 476 unseen matches</text>
-    <text x="1445" y="770" class="result-text">ours 1.0011 · Elo 1.0018</text>
-    <text x="1445" y="788" class="result-text">base rates 1.0808</text>
+    <text x="1445" y="770" class="result-text">regression 0.9996 · trees 1.0011</text>
+    <text x="1445" y="788" class="result-text">Elo 1.0018 · base rates 1.0808</text>
     <text x="1445" y="810" class="result-text">record 2.79 and 2.97 goals a game;</text>
     <text x="1445" y="828" class="result-text">predicted 2.52 and 2.66</text>
   </g>
-  <text x="800" y="880" class="note">Development 2006/07–2023/24  ·  one-time test 2024/25–2025/26  ·  2026/27 locked for the final evaluation</text>
+  <text x="800" y="880" class="note">Development 2006/07–2023/24  ·  one-time test 2024/25–2025/26  ·  2026/27 live, evaluated at season end</text>
 
   <g id="flow-labels">
     <text x="550" y="360" class="detail">features</text>

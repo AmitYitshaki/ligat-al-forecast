@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 930" role="img" aria-labelledby="title description" font-family="Helvetica, Arial, sans-serif">
   <title id="title">Ligat Al Forecast: from league data to match probabilities</title>
-  <desc id="description">Read from the bottom up. Match data feeds pre-match features on the left. The features feed expected-goals models and a scoreline model on the right, which output the probability of every score. Each stage shows its main result. Dashed elements mark the motivation model that was tested and not used, and the future season simulation.</desc>
+  <desc id="description">Read from the bottom up. Match data feeds pre-match features on the left. The features feed expected-goals models and a scoreline model on the right, which output the probability of every score. Each stage shows its main result. Dashed elements mark the motivation model that was tested and not used, and the next steps: live forecasts and the season simulation.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M0 0 L10 5 L0 10 Z" fill="#333"/>
@@ -115,8 +115,8 @@
 
   <g id="next">
     <rect class="box inactive" x="530" y="16" width="620" height="54" rx="8"/>
-    <text x="840" y="39" class="label inactive-text">Next: season simulation → learned correction</text>
-    <text x="840" y="59" class="detail">probability of every final-table position</text>
+    <text x="840" y="39" class="label inactive-text">Next: live forecasts each round → season simulation</text>
+    <text x="840" y="59" class="detail">→ learned correction · probability of every final-table position</text>
   </g>
 
   <g id="output">
@@ -152,7 +152,7 @@
     </g>
     <g id="m3-result">
       <rect class="result" x="554" y="452" width="572" height="34" rx="8"/>
-      <text x="840" y="474" class="result-text"><tspan class="result-strong">Home / draw / away, 13 seasons:</tspan> log loss 1.0199 vs 1.0233 for Elo</text>
+      <text x="840" y="474" class="result-text"><tspan class="result-strong">Home / draw / away, 13 seasons:</tspan> trees 1.0199 · regression 1.0208 · Elo 1.0233</text>
     </g>
   </g>
 
@@ -162,11 +162,11 @@
     <text x="840" y="579" class="note">notebook 05 · four model families compared</text>
     <g id="xgboost">
       <rect class="box model" x="554" y="592" width="572" height="40" rx="8"/>
-      <text x="840" y="617"><tspan class="label">Gradient-boosted trees ★</tspan><tspan class="detail" dx="8">Poisson target, shallow trees</tspan></text>
+      <text x="840" y="617"><tspan class="label">Gradient-boosted trees ★</tspan><tspan class="detail" dx="8">Poisson target, shallow trees · kept for comparison</tspan></text>
     </g>
     <g id="glm">
       <rect class="box model" x="554" y="640" width="282" height="40" rx="8"/>
-      <text x="695" y="665"><tspan class="label">Poisson regression</tspan></text>
+      <text x="695" y="665"><tspan class="label">Poisson regression ★</tspan><tspan class="detail" dx="8">on the site</tspan></text>
     </g>
     <g id="maher">
       <rect class="box model" x="844" y="640" width="282" height="40" rx="8"/>
@@ -181,11 +181,11 @@
   <g id="test">
     <rect class="panel" x="530" y="760" width="620" height="146" rx="12"/>
     <text x="840" y="790" class="heading">Test on two unseen seasons</text>
-    <text x="840" y="809" class="note">2024/25–2025/26 · 476 matches · models frozen · 2026/27 still locked</text>
+    <text x="840" y="809" class="note">2024/25–2025/26 · 476 matches · models frozen · 2026/27 live</text>
     <g id="test-result">
       <rect class="result" x="554" y="822" width="572" height="72" rx="8"/>
-      <text x="840" y="845" class="result-text"><tspan class="result-strong">Home / draw / away log loss:</tspan> ours 1.0011 · Elo 1.0018 · base rates 1.0808</text>
-      <text x="840" y="864" class="result-text">On par with Elo, clearly better than base rates</text>
+      <text x="840" y="845" class="result-text"><tspan class="result-strong">Home / draw / away log loss:</tspan> regression 0.9996 · trees 1.0011</text>
+      <text x="840" y="864" class="result-text">Elo 1.0018 · base rates 1.0808 · on par with Elo, clearly better than base rates</text>
       <text x="840" y="883" class="result-text">Record goal rate 2.79 and 2.97 per game; the model predicted 2.52 and 2.66</text>
     </g>
   </g>
